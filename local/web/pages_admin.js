@@ -73,33 +73,42 @@ export function renderConfigView(root, ctx) {
       el('h1', { class: 'view-title' }, '方向、期刊与频率配置'),
 
     ),
-    el('div', { class: 'view-actions' },
-      state.configDirty ? el('span', { class: 'badge badge-warn' }, '未保存') : null,
-      state.configDirty ? el('button', {
-        type: 'button',
-        class: 'btn btn-ghost btn-sm',
-        onclick: () => {
-          state.configDraft = deepClone(state.configBase);
-          state.configDirty = false;
-          state.configValidation = null;
-          actions.updateNavBadges();
-          actions.rerender();
-          actions.toast('已还原为上次加载的配置', 'ok');
-        },
-      }, '撤销更改') : null,
-      el('button', {
-        type: 'button',
-        class: 'btn btn-secondary btn-sm',
-        disabled: state.configBusy,
-        onclick: () => handleValidateConfig(ctx),
-      }, '校验配置'),
-      el('button', {
-        type: 'button',
-        class: 'btn btn-primary btn-sm',
-        disabled: state.configBusy,
-        onclick: () => handleSaveConfig(ctx),
-      }, state.configBusy ? '保存中…' : '保存配置'),
-    ),
+    subtab === 'secrets'
+      ? el('div', { class: 'view-actions' },
+          el('button', {
+            type: 'button',
+            class: 'btn btn-secondary btn-sm',
+            disabled: state.loading.secrets,
+            onclick: () => actions.loadSecrets(),
+          }, '刷新密钥状态'),
+        )
+      : el('div', { class: 'view-actions' },
+          state.configDirty ? el('span', { class: 'badge badge-warn' }, '未保存') : null,
+          state.configDirty ? el('button', {
+            type: 'button',
+            class: 'btn btn-ghost btn-sm',
+            onclick: () => {
+              state.configDraft = deepClone(state.configBase);
+              state.configDirty = false;
+              state.configValidation = null;
+              actions.updateNavBadges();
+              actions.rerender();
+              actions.toast('已还原为上次加载的配置', 'ok');
+            },
+          }, '撤销更改') : null,
+          el('button', {
+            type: 'button',
+            class: 'btn btn-secondary btn-sm',
+            disabled: state.configBusy,
+            onclick: () => handleValidateConfig(ctx),
+          }, '校验配置'),
+          el('button', {
+            type: 'button',
+            class: 'btn btn-primary btn-sm',
+            disabled: state.configBusy,
+            onclick: () => handleSaveConfig(ctx),
+          }, state.configBusy ? '保存中…' : '保存配置'),
+        ),
   );
 
   // Validation feedback banner
@@ -136,7 +145,8 @@ export function renderConfigView(root, ctx) {
     ['topics', `研究子方向 (${draft.topics.length})`],
     ['domain', '领域范围 (domain)'],
     ['sources', `期刊与 RSS (${Object.keys(draft.sources.journals.issns).length})`],
-    ['schedule', '推送频率 (schedule)'],
+    ['schedule', '推送频率'],
+    ['secrets', '飞书与密钥'],
     ['recall', '各源召回统计'],
   ];
 
@@ -149,6 +159,7 @@ export function renderConfigView(root, ctx) {
       onclick: () => {
         state.configSubtab = id;
         if (id === 'recall' && !state.runs) actions.loadRuns();
+        if (id === 'secrets' && !state.secrets) actions.loadSecrets();
         actions.rerender();
       },
     }, label)),
@@ -159,9 +170,10 @@ export function renderConfigView(root, ctx) {
   else if (subtab === 'domain') body = renderDomainEditor(draft, markDirty, ctx);
   else if (subtab === 'sources') body = renderSourcesEditor(draft, markDirty, ctx);
   else if (subtab === 'schedule') body = renderScheduleEditor(draft, markDirty, ctx);
+  else if (subtab === 'secrets') body = renderSecretsEditor(ctx);
   else body = renderRecallStatsPanel(ctx);
 
-  root.replaceChildren(header, validationBanner, subtabBar, body);
+  root.replaceChildren(header, subtab === 'secrets' ? null : validationBanner, subtabBar, body);
 }
 
 function renderTopicsEditor(draft, markDirty, ctx) {
@@ -959,6 +971,419 @@ function renderScheduleEditor(draft, markDirty, ctx) {
   );
 }
 
+const FEISHU_DOC_URL = 'https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN';
+const FEISHU_GUIDE_IMAGES = [
+  {
+    src: 'https://sf3-cn.feishucdn.com/obj/open-platform-opendoc/6370938ba204435cf190a93a53bd4d83_GKfn5wQXke.png?height=1478&lazyload=true&maxWidth=600&width=2284',
+    alt: '飞书群设置 → 群机器人 → 添加自定义机器人示意图',
+    caption: '步骤 2：在飞书群设置中添加「自定义机器人」',
+  },
+  {
+    src: 'https://sf3-cn.feishucdn.com/obj/open-platform-opendoc/f18a644caf39b0ba7ad58a88758a6183_rkhZ9XrUTB.png?height=1130&lazyload=true&maxWidth=600&width=1648',
+    alt: '复制 Webhook 地址并开启签名校验复制签名密钥示意图',
+    caption: '步骤 3–4：复制 Webhook 地址，并开启「签名校验」复制签名密钥',
+  },
+];
+
+function renderSecretsEditor(ctx) {
+  const { state, actions } = ctx;
+  if (state.loading.secrets && !state.secrets) {
+    return el('section', { class: 'panel' }, el('p', { class: 'meta-muted' }, '正在读取本地密钥与环境状态…'));
+  }
+  if (state.errors.secrets && !state.secrets) {
+    return el('div', { class: 'banner banner-err' },
+      el('span', null, `读取密钥状态失败：${state.errors.secrets}`),
+      el('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => actions.loadSecrets() }, '重试'),
+    );
+  }
+
+  const data = state.secrets || { values: {}, readiness: {} };
+  const vals = data.values || {};
+  const ready = data.readiness || {};
+  const draft = state.secretsDraft || (state.secretsDraft = {});
+  const ghSecrets = Array.isArray(data.github_secrets) ? new Set(data.github_secrets) : null;
+  const syncingGh = state.jobs.some((j) => j.kind === 'github_secrets' && isJobActive(j));
+
+  const saveGroup = async (keys, successMsg = '已保存到本机 .env（已自动加入 .gitignore，不会上传到 Git）') => {
+    const payload = {};
+    for (const k of keys) {
+      if (draft[k] !== undefined) payload[k] = draft[k];
+    }
+    state.secretsSaving = true;
+    actions.rerender();
+    try {
+      const updated = await api.saveSecrets(payload, []);
+      state.secrets = { ...state.secrets, ...updated, github_secrets: data.github_secrets, github_repository: data.github_repository };
+      for (const k of keys) {
+        if (vals[k]?.secret) delete draft[k];
+      }
+      actions.toast(successMsg, 'ok');
+    } catch (err) {
+      actions.toast(`保存失败：${err.message}`, 'err');
+    } finally {
+      state.secretsSaving = false;
+      actions.rerender();
+    }
+  };
+
+  const clearKey = async (key, label) => {
+    if (!window.confirm(`确定清除本地已保存的 ${label}（${key}）？`)) return;
+    state.secretsSaving = true;
+    actions.rerender();
+    try {
+      const updated = await api.saveSecrets({}, [key]);
+      state.secrets = { ...state.secrets, ...updated, github_secrets: data.github_secrets, github_repository: data.github_repository };
+      draft[key] = '';
+      actions.toast(`已清除 ${key}`, 'ok');
+    } catch (err) {
+      actions.toast(`清除失败：${err.message}`, 'err');
+    } finally {
+      state.secretsSaving = false;
+      actions.rerender();
+    }
+  };
+
+  const renderField = ({ key, label, placeholder, hint, type, options }) => {
+    const info = vals[key] || {};
+    const isSecret = Boolean(info.secret);
+    const inGh = ghSecrets ? ghSecrets.has(key) : null;
+    const statusBadge = isSecret
+      ? (info.configured
+          ? el('span', { class: 'badge badge-ok' }, `已配置 ${info.preview || ''}`)
+          : el('span', { class: 'badge' }, '未配置'))
+      : null;
+    const ghBadge = inGh === true
+      ? el('span', { class: 'badge badge-accent', title: '已在 GitHub Actions Secrets 中配置' }, '云端已有')
+      : null;
+
+    let control;
+    if (options) {
+      control = el('select', {
+        id: `sec-${key}`,
+        class: 'select',
+        value: draft[key] ?? info.value ?? info.default ?? '',
+        onchange: (e) => { draft[key] = e.target.value; },
+      }, options.map(([v, txt]) => el('option', { value: v }, txt)));
+    } else {
+      control = el('input', {
+        id: `sec-${key}`,
+        type: type || (isSecret ? 'password' : 'text'),
+        class: 'input mono',
+        autocomplete: 'off',
+        value: isSecret ? (draft[key] || '') : (draft[key] ?? info.value ?? ''),
+        placeholder: isSecret && info.configured ? '已保存（如需更换请直接粘贴新值，留空保持不变）' : (placeholder || ''),
+        oninput: (e) => { draft[key] = e.target.value; },
+      });
+    }
+
+    return el('div', { class: 'field' },
+      el('div', { class: 'secret-label-row' },
+        el('label', { class: 'field-label', for: `sec-${key}`, style: { margin: 0 } }, label),
+        el('div', { class: 'secret-badges' },
+          statusBadge,
+          ghBadge,
+          isSecret && info.configured ? el('button', {
+            type: 'button',
+            class: 'btn btn-ghost btn-xs',
+            disabled: state.secretsSaving,
+            onclick: () => clearKey(key, label),
+          }, '清除') : null,
+        ),
+      ),
+      control,
+      hint ? el('span', { class: 'field-hint' }, hint) : null,
+    );
+  };
+
+  const extLink = (href, text) => el('a', {
+    href,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    class: 'secret-ext-link',
+  }, `${text} ↗`);
+
+  const allKeys = Object.keys(vals);
+  const readyBadge = (ok, yesText, noText, warn = false) => el('span', {
+    class: `badge ${ok ? 'badge-ok' : (warn ? 'badge-warn' : '')}`,
+  }, ok ? yesText : noText);
+
+  // 1. 环境与上手检查
+  const readinessPanel = el('section', { class: 'panel' },
+    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
+      el('div', null,
+        el('h2', { class: 'panel-title' }, '环境与前置检查'),
+        el('p', { class: 'panel-desc' },
+          `当前系统：${ready.os || '未知'} · Python ${ready.python || '未知'} · 密钥仅存于本机 .env（已忽略，绝不提交到 Git）`),
+      ),
+    ),
+    el('div', { class: 'readiness-grid' },
+      el('div', { class: 'readiness-item' },
+        el('strong', null, 'Python 运行环境'),
+        readyBadge(ready.python_ok !== false, `Python ${ready.python || '3.12+'}`, '建议 Python 3.12+', true),
+      ),
+      el('div', { class: 'readiness-item' },
+        el('strong', null, '飞书推送机器人'),
+        readyBadge(ready.feishu_webhook, ready.feishu_secret ? '已配 Webhook + 签名' : '已配 Webhook（建议加签名）', '未配置（下方填写）', true),
+      ),
+      el('div', { class: 'readiness-item' },
+        el('strong', null, 'LLM 精审与中文摘要'),
+        readyBadge(ready.llm_api_key, '已配置', '未配置（将用启发式打分）'),
+      ),
+      el('div', { class: 'readiness-item' },
+        el('strong', null, 'GitHub CLI (gh)'),
+        readyBadge(ready.gh_authed, '已登录（可同步云端）', ready.gh_installed ? '未登录（纯本地可忽略）' : '未安装（纯本地可忽略）'),
+      ),
+    ),
+    el('p', { class: 'ops-hint', style: { margin: '10px 0 0' } },
+      '支持三种用法：① 纯本地运行（填完下方飞书和 LLM 密钥即可直接在「运行与同步」本地推送或开启本机定时）；② 纯云端运行（Fork 后只需在 GitHub 网页配 Secrets 和 config.yaml）；③ 本地 + 云端协同（下方可一键同步密钥到 GitHub Actions）。'),
+  );
+
+  // 2. 飞书推送配置 + 图文教程
+  const feishuPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
+    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
+      el('div', null,
+        el('h2', { class: 'panel-title' }, '飞书自定义机器人（推送论文卡片）'),
+        el('p', { class: 'panel-desc' }, '配置后即可在本地正式推送、开启本机定时，或一键同步到 GitHub 云端定时推送。'),
+      ),
+      extLink(FEISHU_DOC_URL, '飞书官方文档'),
+    ),
+    el('div', { class: 'grid-2' },
+      renderField({
+        key: 'FEISHU_WEBHOOK',
+        label: 'Webhook 地址（FEISHU_WEBHOOK）',
+        placeholder: 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
+        hint: '在飞书群自定义机器人页面复制的完整 Webhook 地址',
+      }),
+      renderField({
+        key: 'FEISHU_SECRET',
+        label: '签名校验密钥（FEISHU_SECRET，推荐）',
+        placeholder: '开启「签名校验」后复制的密钥',
+        hint: '在机器人「安全设置」勾选「签名校验」获取，防止 Webhook 被他人滥用',
+      }),
+    ),
+    el('div', { class: 'view-actions', style: { marginTop: '10px' } },
+      el('button', {
+        type: 'button',
+        class: 'btn btn-primary btn-sm',
+        disabled: state.secretsSaving,
+        onclick: () => saveGroup(['FEISHU_WEBHOOK', 'FEISHU_SECRET'], '已保存飞书配置到本机 .env'),
+      }, state.secretsSaving ? '保存中…' : '保存飞书配置'),
+      el('button', {
+        type: 'button',
+        class: 'btn btn-secondary btn-sm',
+        disabled: state.feishuTesting,
+        onclick: async () => {
+          state.feishuTesting = true;
+          actions.rerender();
+          try {
+            const res = await api.testFeishu(draft.FEISHU_WEBHOOK || '', draft.FEISHU_SECRET || '');
+            actions.toast(res.signed ? '飞书测试消息已发送（签名校验通过）' : '飞书测试消息已发送（未启用签名校验）', 'ok');
+          } catch (err) {
+            actions.toast(err.message, 'err');
+          } finally {
+            state.feishuTesting = false;
+            actions.rerender();
+          }
+        },
+      }, state.feishuTesting ? '发送测试中…' : '发送测试消息到飞书'),
+    ),
+    el('details', { class: 'tutorial-box', open: !ready.feishu_webhook },
+      el('summary', null, '图文教程：如何获取飞书 FEISHU_WEBHOOK 和 FEISHU_SECRET'),
+      el('ol', { class: 'tutorial-steps' },
+        el('li', null, '创建一个飞书群聊（也可以拉一个仅自己或课题组的群）。'),
+        el('li', null, '进入群聊右上角「群设置」 → 「群机器人」 → 「添加机器人」 → 选择「自定义机器人」。'),
+        el('li', null, '复制生成的 Webhook 地址，粘贴到上方的 ', el('code', null, 'FEISHU_WEBHOOK'), '。'),
+        el('li', null, '在安全设置中开启「签名校验」，复制签名密钥粘贴到上方的 ', el('code', null, 'FEISHU_SECRET'), '，保存后点「发送测试消息到飞书」验证。'),
+      ),
+      el('p', { class: 'ops-hint', style: { margin: '6px 0 10px' } },
+        '完整官方指南：', extLink(FEISHU_DOC_URL, '飞书开放平台 · 自定义机器人使用指南')),
+      el('div', { class: 'tutorial-images' },
+        FEISHU_GUIDE_IMAGES.map((img) => el('figure', { class: 'tutorial-fig' },
+          el('a', { href: img.src, target: '_blank', rel: 'noopener noreferrer', title: '点击新标签查看原图' },
+            el('img', { src: img.src, alt: img.alt, loading: 'lazy', referrerpolicy: 'no-referrer' }),
+          ),
+          el('figcaption', null, img.caption),
+        )),
+      ),
+    ),
+  );
+
+  // 3. LLM 大模型配置（推荐 DeepSeek）
+  const llmPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
+    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
+      el('div', null,
+        el('h2', { class: 'panel-title' }, 'LLM 大模型（精审打分与中文摘要，推荐 DeepSeek）'),
+        el('p', { class: 'panel-desc' }, '配置后可生成高质量中文 TL;DR 与推荐理由；不配置也能运行（自动退回启发式打分）。'),
+      ),
+      el('div', { class: 'view-actions' },
+        extLink('https://platform.deepseek.com/api_keys', '申请 DeepSeek API Key'),
+        extLink('https://api-docs.deepseek.com/', 'DeepSeek 文档'),
+      ),
+    ),
+    el('div', { class: 'view-actions', style: { marginBottom: '10px' } },
+      el('span', { class: 'meta-muted', style: { fontSize: '12.5px' } }, '快捷填入接口：'),
+      el('button', {
+        type: 'button',
+        class: 'btn btn-ghost btn-xs',
+        onclick: () => {
+          draft.LLM_BASE_URL = 'https://api.deepseek.com';
+          draft.LLM_MODEL = 'deepseek-flash';
+          actions.rerender();
+        },
+      }, 'DeepSeek（deepseek-flash，推荐）'),
+      el('button', {
+        type: 'button',
+        class: 'btn btn-ghost btn-xs',
+        onclick: () => {
+          draft.LLM_BASE_URL = 'https://api.deepseek.com';
+          draft.LLM_MODEL = 'deepseek-chat';
+          actions.rerender();
+        },
+      }, 'DeepSeek（deepseek-chat）'),
+    ),
+    el('div', { class: 'grid-3' },
+      renderField({
+        key: 'LLM_API_KEY',
+        label: 'API Key（LLM_API_KEY）',
+        placeholder: 'sk-...',
+        hint: '支持 DeepSeek 或任意 OpenAI 兼容接口',
+      }),
+      renderField({
+        key: 'LLM_BASE_URL',
+        label: '接口地址（LLM_BASE_URL）',
+        placeholder: 'https://api.deepseek.com',
+        hint: '留空默认 https://api.deepseek.com',
+      }),
+      renderField({
+        key: 'LLM_MODEL',
+        label: '模型名称（LLM_MODEL）',
+        placeholder: 'deepseek-flash',
+        hint: '留空默认 deepseek-flash',
+      }),
+    ),
+  );
+
+  // 4. 嵌入模型 & 学术数据源 API（可选）
+  const optionalPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
+    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
+      el('div', null,
+        el('h2', { class: 'panel-title' }, '嵌入模型与学术数据源 API（均可选）'),
+        el('p', { class: 'panel-desc' }, '不填也能正常运行；填写后可提升语义预筛精度、提高限速配额与开放获取 PDF 命中率。'),
+      ),
+    ),
+    el('div', { class: 'secret-links-bar' },
+      el('span', { class: 'meta-muted' }, '常用免费/低价申请入口：'),
+      extLink('https://cloud.siliconflow.cn/', '硅基流动（嵌入模型）'),
+      extLink('https://www.semanticscholar.org/product/api#api-key-form', 'Semantic Scholar Key'),
+      extLink('https://openalex.org/settings/api', 'OpenAlex API'),
+      extLink('https://core.ac.uk/services/api', 'CORE API'),
+    ),
+    el('div', { class: 'grid-3' },
+      renderField({
+        key: 'EMBED_API_KEY',
+        label: '嵌入模型 Key（EMBED_API_KEY）',
+        placeholder: '可选，不填用本地 TF-IDF',
+      }),
+      renderField({
+        key: 'EMBED_BASE_URL',
+        label: '嵌入接口地址（EMBED_BASE_URL）',
+        placeholder: 'https://api.siliconflow.cn/v1',
+      }),
+      renderField({
+        key: 'EMBED_MODEL',
+        label: '嵌入模型名（EMBED_MODEL）',
+        placeholder: 'Qwen/Qwen3-Embedding-8B',
+      }),
+      renderField({
+        key: 'S2_API_KEY',
+        label: 'Semantic Scholar（S2_API_KEY）',
+        placeholder: '推荐，避免匿名限速',
+      }),
+      renderField({
+        key: 'OPENALEX_EMAIL',
+        label: '礼貌池邮箱（OPENALEX_EMAIL）',
+        type: 'email',
+        placeholder: 'you@university.edu',
+        hint: '同时用于 OpenAlex 和 Unpaywall',
+      }),
+      renderField({
+        key: 'OPENALEX_API_KEY',
+        label: 'OpenAlex Key（OPENALEX_API_KEY）',
+        placeholder: '可选',
+      }),
+      renderField({
+        key: 'UNPAYWALL_EMAIL',
+        label: 'Unpaywall 邮箱（UNPAYWALL_EMAIL）',
+        type: 'email',
+        placeholder: '留空自动复用 OPENALEX_EMAIL',
+      }),
+      renderField({
+        key: 'CORE_API_KEY',
+        label: 'CORE v3 Key（CORE_API_KEY）',
+        placeholder: '可选，开放获取仓库检索',
+      }),
+    ),
+    el('details', { class: 'ops-proxy', style: { marginTop: '14px' } },
+      el('summary', null, '高级可选：飞书自建应用（把 PDF 文件直接发进飞书会话）'),
+      el('p', { class: 'ops-hint', style: { margin: '8px 0 10px' } },
+        '自定义机器人只能发卡片链接；如需自动上传 PDF 文件到飞书群/私聊，请在 ',
+        extLink('https://open.feishu.cn/app', '飞书开放平台'),
+        ' 创建自建应用并开通 im:message / im:message:send_as_bot / im:resource 权限后填写以下 4 项。'),
+      el('div', { class: 'grid-2' },
+        renderField({ key: 'FEISHU_APP_ID', label: 'App ID（FEISHU_APP_ID）', placeholder: 'cli_...' }),
+        renderField({ key: 'FEISHU_APP_SECRET', label: 'App Secret（FEISHU_APP_SECRET）', placeholder: '应用密钥' }),
+        renderField({ key: 'FEISHU_RECEIVE_ID', label: '接收方 ID（FEISHU_RECEIVE_ID）', placeholder: '群 chat_id（oc_...）或用户 open_id' }),
+        renderField({
+          key: 'FEISHU_RECEIVE_ID_TYPE',
+          label: '接收方类型（FEISHU_RECEIVE_ID_TYPE）',
+          options: [['chat_id', '群聊（chat_id）'], ['open_id', '个人（open_id）']],
+        }),
+      ),
+    ),
+  );
+
+  // 5. 统一保存 + 同步到 GitHub Secrets
+  const actionPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
+    el('div', { class: 'cloud-head' },
+      el('div', null,
+        el('h2', { class: 'panel-title' }, '保存与云端同步'),
+        el('p', { class: 'panel-desc' },
+          data.github_repository
+            ? `已连接 GitHub 仓库 ${data.github_repository}（云端已有 ${data.github_secrets ? data.github_secrets.length : 0} 项 Secrets）`
+            : '先保存到本机 .env；如需 GitHub Actions 云端定时推送，可一键同步到 GitHub Secrets（纯本地模式无需同步）。'),
+      ),
+      el('div', { class: 'view-actions' },
+        el('button', {
+          type: 'button',
+          class: 'btn btn-primary',
+          disabled: state.secretsSaving,
+          onclick: () => saveGroup(allKeys),
+        }, state.secretsSaving ? '保存中…' : '保存全部到本地 .env'),
+        el('button', {
+          type: 'button',
+          class: 'btn btn-secondary',
+          disabled: syncingGh || !ready.gh_authed,
+          title: ready.gh_authed ? '将本机已保存的非空密钥同步到 GitHub Actions Secrets' : '需要先安装并登录 GitHub CLI（gh auth login）；纯本地模式无需使用',
+          onclick: async () => {
+            if (!window.confirm('将本机 .env 中已填写的飞书与 API 密钥同步到 GitHub Actions Secrets？')) return;
+            try {
+              const job = await api.syncSecretsGitHub();
+              actions.trackJobs([job]);
+              actions.toast('已启动同步密钥到 GitHub Actions Secrets', 'ok');
+            } catch (err) {
+              actions.toast(`同步失败：${err.message}`, 'err');
+            }
+          },
+        }, syncingGh ? '同步云端中…' : '一键同步到 GitHub 云端 Secrets'),
+      ),
+    ),
+    !ready.gh_authed ? el('p', { class: 'ops-hint', style: { margin: '8px 0 0' } },
+      '提示：未登录 GitHub CLI（gh）。如果你只在本地运行，点左侧「保存全部到本地 .env」即可使用；如需启用 GitHub 云端定时推送，可在终端运行 gh auth login 后点右侧一键同步，或手动在 GitHub 仓库 Settings → Secrets and variables → Actions 中添加。') : null,
+  );
+
+  return el('div', null, readinessPanel, feishuPanel, llmPanel, optionalPanel, actionPanel);
+}
+
 function renderRecallStatsPanel(ctx) {
   const { state, actions } = ctx;
   const runs = Array.isArray(state.runs) ? [...state.runs] : [];
@@ -1163,7 +1588,13 @@ function renderCloudCI(ctx) {
           'GitHub 运行记录') : null,
       ),
     ),
-    error ? el('p', { class: 'cloud-error', role: 'status' }, error) : null,
+    error ? el('p', {
+      class: /gh auth login|GitHub CLI/i.test(error) ? 'ops-hint' : 'cloud-error',
+      style: /gh auth login|GitHub CLI/i.test(error) ? { margin: '8px 0 0' } : undefined,
+      role: 'status',
+    }, /gh auth login|GitHub CLI/i.test(error)
+      ? '未启用云端控制（未登录 GitHub CLI）。如果你只在本地运行，完全不需要配置这项，直接使用下方「本地运行」和「本机定时推送」即可；如需从网页管理 GitHub Actions，请安装 gh 并执行 gh auth login。'
+      : error) : null,
     ci?.legacy_history ? el('p', { class: 'cloud-note' },
       `提示：GitHub 的 ${ci.branch} 分支仍使用旧版 SQLite（data/state.sqlite）保存历史。文件超过 GitHub 100 MB 上限时，飞书可能已发出但历史无法写回仓库。请将本地新版代码合并推送到 ${ci.branch} 以切换为纯文本历史。`) : null,
     ci ? el('div', { class: 'cloud-fields' },
@@ -1248,13 +1679,22 @@ export function renderOpsView(root, ctx) {
   const jobs = Array.isArray(state.jobs) ? [...state.jobs] : [];
   jobs.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
   const latestEvalJob = jobs.find((j) => j.kind === 'eval');
-  const latestRunOrGitJobs = jobs.filter((j) => ['run', 'eval', 'git_pull', 'git_sync', 'schedule', 'github_ci'].includes(j.kind)).slice(0, 5);
+  const latestRunOrGitJobs = jobs.filter((j) => ['run', 'eval', 'git_pull', 'git_sync', 'schedule', 'github_ci', 'github_secrets'].includes(j.kind)).slice(0, 5);
 
   const header = el('div', { class: 'view-header' },
     el('div', null,
       el('h1', { class: 'view-title' }, '运行与同步'),
     ),
     el('div', { class: 'view-actions' },
+      el('button', {
+        type: 'button',
+        class: 'btn btn-secondary btn-sm',
+        onclick: () => {
+          state.configSubtab = 'secrets';
+          actions.navigate('config');
+          if (!state.secrets) actions.loadSecrets();
+        },
+      }, '配置飞书与大模型密钥'),
       el('button', {
         type: 'button',
         class: 'btn btn-secondary btn-sm',
@@ -1311,19 +1751,35 @@ export function renderOpsView(root, ctx) {
           ov.dirty
             ? '仅在需要更新本地程序代码时使用；若要把本地代码发到 GitHub，请在终端提交并推送。'
             : '仅在需要更新本地程序代码时使用（执行 git fast-forward）；看日报无需点击。'),
+        el('label', { class: 'ops-toggle-row' },
+          el('input', {
+            type: 'checkbox',
+            checked: ov.auto_pull !== false,
+            onchange: async (e) => {
+              try {
+                await api.postSyncMode(e.target.checked);
+                actions.toast(e.target.checked ? '已开启后台自动拉取 GitHub 日报' : '已切换为纯本地模式（不再后台拉取 GitHub）', 'ok');
+                await actions.loadOverview(true);
+              } catch (err) {
+                actions.toast(`更新同步模式失败：${err.message}`, 'err');
+              }
+            },
+          }),
+          el('span', null, '后台自动拉取 GitHub 日报（纯本地使用可取消勾选）'),
+        ),
       ),
       renderGitHubProxy(ctx),
     ),
 
-    // Card 2: 本地运行与定时备选
+    // Card 2: 本地运行与定时推送
     el('section', { class: 'panel' },
       el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
         el('div', null,
           el('h2', { class: 'panel-title' }, '本地运行'),
-          el('p', { class: 'panel-desc' }, `本机定时兜底：${schedEnabled ? '已开启' : '未开启'}`),
+          el('p', { class: 'panel-desc' }, `本机定时推送：${schedEnabled ? '已开启' : '未开启'}`),
         ),
       ),
-      el('p', { class: 'ops-hint' }, '在当前电脑上直接执行抓取与打分（不依赖 GitHub 云端）。'),
+      el('p', { class: 'ops-hint' }, '在当前电脑上直接执行抓取与打分（不依赖 GitHub 云端，可纯本地使用）。'),
       el('div', { class: 'field', style: { marginBottom: '10px' } },
         el('label', { class: 'field-label', for: 'ops-run-days' }, '抓取最近几天（选填）'),
         el('input', {
@@ -1360,9 +1816,9 @@ export function renderOpsView(root, ctx) {
           type: 'button',
           class: schedEnabled ? 'btn btn-danger' : 'btn btn-secondary',
           onclick: () => handleToggleSchedule(!schedEnabled, ctx),
-        }, schedEnabled ? '关闭本机定时兜底' : '开启本机定时兜底'),
+        }, schedEnabled ? '关闭本机定时推送' : '开启本机定时推送'),
         el('p', { class: 'ops-hint', style: { margin: '2px 0 0' } },
-          '定时兜底：若云端到点超过 90 分钟仍未成功推送，由本机自动补发一次（仅电脑开机时生效）。'),
+          '纯本地模式下会按「推送频率」自动推送；若同时启用了云端定时，仅在云端超 90 分钟未完成时自动补发（避免重复）。'),
       ),
     ),
 
@@ -1372,13 +1828,21 @@ export function renderOpsView(root, ctx) {
         el('div', null,
           el('h2', { class: 'panel-title' }, '配置自检'),
         ),
+        el('button', {
+          type: 'button',
+          class: 'btn btn-ghost btn-xs',
+          onclick: () => openEvalCasesModal(ctx),
+        }, '编辑自检样例'),
       ),
       el('p', { class: 'ops-hint' },
-        '用内置的 6 篇样例离线验证过滤与去重规则，改完「方向与配置」后点一次可防误杀或漏放（不联网、不耗费额度）。'),
+        state.evalCases && state.evalCases.cases.length === 0
+          ? '当前未配置自检样例。若你在「方向与配置」开启了领域过滤，可点右上角添加自己领域的正/反例用于离线验证。'
+          : `用 ${state.evalCases ? state.evalCases.cases.length : '内置'} 篇样例离线验证过滤与去重规则（不联网、不耗费额度）；其他研究领域可点右上角替换为自己的样例。`),
       el('button', {
         type: 'button',
         class: 'btn btn-primary',
         style: { width: '100%', marginBottom: '10px' },
+        disabled: Boolean(state.evalCases && state.evalCases.cases.length === 0),
         onclick: () => handleTriggerEval(ctx),
       }, '运行规则自检'),
       latestEvalJob
@@ -1511,7 +1975,7 @@ async function handleToggleSchedule(enabled, ctx) {
   try {
     const job = await api.postSchedule(enabled);
     actions.trackJobs([job]);
-    actions.toast(enabled ? '已请求开启本机定时备选' : '已请求关闭本机定时备选', 'ok');
+    actions.toast(enabled ? '已开启本机定时推送' : '已关闭本机定时推送', 'ok');
     await actions.loadOverview(true);
   } catch (err) {
     actions.toast(`更新本机定时状态失败：${err.message}`, 'err');
@@ -1523,8 +1987,60 @@ async function handleTriggerEval(ctx) {
   try {
     const job = await api.postEval();
     actions.trackJobs([job]);
-    actions.toast('已提交回归测试任务', 'ok');
+    actions.toast('已提交规则自检任务', 'ok');
   } catch (err) {
-    actions.toast(`提交回归测试失败：${err.message}`, 'err');
+    actions.toast(`提交规则自检失败：${err.message}`, 'err');
   }
+}
+
+async function openEvalCasesModal(ctx) {
+  const { state, actions } = ctx;
+  if (!state.evalCases) {
+    await actions.loadEvalCases();
+  }
+  const cases = deepClone(state.evalCases?.cases || []);
+  let text = JSON.stringify(cases, null, 2);
+  const textarea = el('textarea', {
+    class: 'textarea mono',
+    rows: '14',
+    style: { width: '100%' },
+    value: text,
+    oninput: (e) => { text = e.target.value; },
+  });
+  const body = el('div', null,
+    el('p', { class: 'ops-hint', style: { marginBottom: '8px' } },
+      '编辑 data/eval_set.json 中的离线自检样例（JSON 数组）。每条可含 id、title、abstract、in_domain（true/false）等字段；若你切换到了其他研究领域，可直接清空（填 []）或替换为自己领域的正/反例。'),
+    textarea,
+  );
+  const saveBtn = el('button', {
+    type: 'button',
+    class: 'btn btn-primary btn-sm',
+    onclick: async () => {
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+        if (!Array.isArray(parsed)) throw new Error('顶层须为 JSON 数组');
+      } catch (err) {
+        actions.toast(`JSON 格式错误：${err.message}`, 'err');
+        return;
+      }
+      try {
+        state.evalCases = await api.saveEvalCases(parsed);
+        actions.toast(`已保存 ${parsed.length} 条自检样例`, 'ok');
+        actions.closeModal();
+        actions.rerender();
+      } catch (err) {
+        actions.toast(`保存自检样例失败：${err.message}`, 'err');
+      }
+    },
+  }, '保存样例');
+  const clearBtn = el('button', {
+    type: 'button',
+    class: 'btn btn-ghost btn-sm',
+    onclick: () => {
+      text = '[]';
+      textarea.value = '[]';
+    },
+  }, '清空全部');
+  actions.openModal('编辑配置自检样例（data/eval_set.json）', body, [clearBtn, saveBtn]);
 }

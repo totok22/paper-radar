@@ -1307,11 +1307,98 @@ button {
 .ops-advanced summary { cursor: pointer; }
 .ops-repo-box { border-top: 1px solid var(--border); padding-top: 10px; }
 .ops-repo-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; }
+.ops-toggle-row { display: flex; align-items: flex-start; gap: 7px; margin-top: 10px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
+.ops-toggle-row input { margin-top: 2px; }
 .ops-proxy { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 9px; }
 .ops-proxy summary { cursor: pointer; font-weight: 550; }
 .ops-form { display: grid; gap: 7px; margin-top: 8px; }
 .ops-form .field { margin: 0; }
 .ops-form .btn { justify-self: start; }
+
+.readiness-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+.readiness-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle, #F9FAFB);
+  font-size: 13px;
+}
+.readiness-item .badge { align-self: flex-start; }
+
+.secret-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 5px;
+}
+.secret-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.secret-ext-link { font-size: 12.5px; font-weight: 500; color: var(--accent); text-decoration: none; white-space: nowrap; }
+.secret-ext-link:hover { text-decoration: underline; }
+.secret-links-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  font-size: 12.5px;
+}
+
+.tutorial-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle, #F9FAFB);
+}
+.tutorial-box summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+.tutorial-steps {
+  margin: 10px 0 6px;
+  padding-left: 20px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+.tutorial-images {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+.tutorial-fig {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: #FFFFFF;
+  overflow: hidden;
+}
+.tutorial-fig img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 300px;
+  object-fit: contain;
+  background: #FFFFFF;
+}
+.tutorial-fig figcaption {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+}
 
 @media (max-width: 960px) {
   .facet-rail { padding: 4px 14px; }

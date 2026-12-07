@@ -175,6 +175,28 @@ export const api = {
     method: 'POST',
     body: JSON.stringify({ enabled: Boolean(enabled) }),
   }),
+  postSyncMode: (autoPull) => requestJson('/api/sync-mode', {
+    method: 'POST',
+    body: JSON.stringify({ auto_pull: Boolean(autoPull) }),
+  }),
+  getSecrets: () => requestJson('/api/secrets'),
+  saveSecrets: (values, clear = []) => requestJson('/api/secrets', {
+    method: 'PUT',
+    body: JSON.stringify({ values, clear }),
+  }),
+  testFeishu: (webhook = '', secret = '') => requestJson('/api/secrets/test-feishu', {
+    method: 'POST',
+    body: JSON.stringify({ webhook, secret }),
+  }),
+  syncSecretsGitHub: (keys = null) => requestJson('/api/secrets/sync-github', {
+    method: 'POST',
+    body: JSON.stringify(keys ? { keys } : {}),
+  }),
+  getEvalCases: () => requestJson('/api/eval-cases'),
+  saveEvalCases: (cases) => requestJson('/api/eval-cases', {
+    method: 'PUT',
+    body: JSON.stringify({ cases }),
+  }),
 };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -328,6 +350,7 @@ export function jobKindLabel(kind) {
     git_sync: '推送配置到云端',
     schedule: '本机定时设置',
     github_ci: '云端推送控制',
+    github_secrets: '同步 GitHub Secrets',
   };
   return map[kind] || kind || '后台任务';
 }

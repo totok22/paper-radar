@@ -8,10 +8,43 @@ import yaml
 from .validate import validate_config
 
 
+def parse_dotenv(path: str | Path) -> dict[str, str]:
+    """Parse a simple KEY=VALUE .env file without external dependencies."""
+    file_path = Path(path)
+    if not file_path.is_file():
+        return {}
+    values: dict[str, str] = {}
+    for raw in file_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        if not key or not key.replace("_", "").isalnum():
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+            quote = val[0]
+            val = val[1:-1]
+            if quote == '"':
+                val = val.replace(r'\"', '"').replace(r"\\", "\\")
+        values[key] = val
+    return values
+
+
 def load_config(path: str | Path, *, check: bool = True) -> dict:
-    with open(path, encoding="utf-8") as f:
+    config_path = Path(path)
+    with open(config_path, encoding="utf-8") as f:
         cfg = yaml.safe_load(f) or {}
-    env = os.environ.get
+    dotenv = parse_dotenv(config_path.resolve().parent / ".env")
+
+    def env(name: str) -> str:
+        return os.environ.get(name) or dotenv.get(name) or ""
+
     llm = cfg.setdefault("llm", {})
     llm["api_key"] = env("LLM_API_KEY") or llm.get("api_key") or ""
     llm["base_url"] = env("LLM_BASE_URL") or llm.get("base_url") or "https://api.deepseek.com"

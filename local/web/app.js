@@ -35,6 +35,11 @@ const state = {
   githubCI: null,
   githubProxy: null,
   githubCron: null,
+  secrets: null,
+  secretsDraft: {},
+  secretsSaving: false,
+  feishuTesting: false,
+  evalCases: null,
   moreFiltersOpen: false,
 
   // Page 1 state
@@ -420,6 +425,37 @@ async function loadGitHub() {
   rerender(true);
 }
 
+async function loadSecrets(silent = false) {
+  if (!silent) state.loading.secrets = true;
+  if (!silent) rerender();
+  try {
+    const data = await api.getSecrets();
+    state.secrets = data;
+    state.errors.secrets = null;
+    // Populate non-secret inputs if user hasn't typed overrides
+    const vals = data.values || {};
+    for (const [k, info] of Object.entries(vals)) {
+      if (!info.secret && state.secretsDraft[k] === undefined) {
+        state.secretsDraft[k] = info.value || '';
+      }
+    }
+  } catch (err) {
+    state.errors.secrets = err.message;
+  } finally {
+    state.loading.secrets = false;
+    rerender(true);
+  }
+}
+
+async function loadEvalCases() {
+  try {
+    state.evalCases = await api.getEvalCases();
+    rerender(true);
+  } catch (err) {
+    toast(`加载自检样例失败：${err.message}`, 'err');
+  }
+}
+
 // ---------- Job Tracking & Completion Hooks ----------
 
 function trackJobs(jobs) {
@@ -471,6 +507,9 @@ function handleJobTransitions(latestJobs) {
     else if (job.kind === 'github_ci') {
       if (ok && job.result?.cron === state.githubCron) state.githubCron = null;
       loadGitHub();
+    }
+    else if (job.kind === 'github_secrets') {
+      loadSecrets(true);
     }
     else if (['run', 'eval', 'git_pull', 'git_sync', 'schedule'].includes(job.kind)) completedRunOrGit = true;
   }
@@ -546,12 +585,15 @@ function navigate(tab, updateHash = true) {
   if (next === 'config') {
     if (!state.configDraft) loadConfig();
     if (state.configSubtab === 'recall' && !state.runs) loadRuns();
+    if (state.configSubtab === 'secrets' && !state.secrets) loadSecrets();
   }
   if (next === 'ops') {
     loadGitHub();
     loadOverview(true);
     loadRuns(true);
     loadJobs(true);
+    if (!state.secrets) loadSecrets(true);
+    if (!state.evalCases) loadEvalCases();
   }
 }
 
@@ -573,6 +615,8 @@ const actions = {
   loadConfig,
   loadRuns,
   loadGitHub,
+  loadSecrets,
+  loadEvalCases,
   gitPull,
   gitSync,
 };

@@ -1,0 +1,15 @@
+[Unit]
+Description=Paper Radar Local Console
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=REPOSITORY
+ExecStart=PYTHON -m paper_radar ui
+Restart=on-failure
+RestartSec=10
+StandardOutput=append:OUTPUT_LOG
+StandardError=append:ERROR_LOG
+
+[Install]
+WantedBy=default.target

@@ -83,6 +83,10 @@ def main(argv=None):
     f.add_argument("--topic", help="归入哪个子方向 id（默认沿用推送时的子方向）")
     f.add_argument("--title", help="未推送过的论文可附标题")
     sub.add_parser("ui", help="打开本机控制台")
+    init_p = sub.add_parser("init", help="为新用户/Fork 初始化干净配置与空历史")
+    init_p.add_argument("--force", action="store_true", help="覆盖现有 config.yaml 并清空 data/ 历史记录")
+    init_p.add_argument("--clean-reports", action="store_true", help="清理 reports/ 中的历史报告文件")
+    init_p.add_argument("--local-only", action="store_true", help="纯本地模式：关闭后台自动从 GitHub 拉取")
     sub.add_parser("recent", help="查看最近推送")
     sub.add_parser("topics", help="查看子方向配置")
     sub.add_parser("validate", help="检查 config.yaml")
@@ -96,6 +100,17 @@ def main(argv=None):
     if args.cmd == "ui":
         from local.server import serve
         serve(args.config)
+        return
+    if args.cmd == "init":
+        from scripts.init_workspace import main as init_main
+        init_argv = []
+        if args.force:
+            init_argv.append("--force")
+        if args.clean_reports:
+            init_argv.append("--clean-reports")
+        if args.local_only:
+            init_argv.append("--local-only")
+        init_main(init_argv)
         return
     cfg = load_config(args.config)
     if args.cmd == "run":

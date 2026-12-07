@@ -33,6 +33,7 @@ from .eval_runner import evaluate
 from .fetch_pdf import Fetcher, from_history, resolve_target
 from .jobs import ACTIVE, Jobs
 from .github_ci import GitHubCI
+from .secrets_store import SPEC_BY_KEY, SecretsStore, environment_readiness
 
 HOST, PORT = "127.0.0.1", 8765
 WEB = Path(__file__).resolve().parent / "web"
@@ -63,6 +64,7 @@ class Console:
         self.settings = self.cache / "console.json"
         self.local_lock = self.cache / "console.lock"
         self.editor = ConfigEditor(self.config_path, self.state_lock)
+        self.secrets = SecretsStore(self.root)
         self.jobs = Jobs(self.cache / "jobs.json")
         self.stop = Event()
 
@@ -105,6 +107,87 @@ class Console:
 
         return self.jobs.submit("github_ci", work, token=action)
 
+    def secrets_status(self, *, include_github=True):
+        data = self.secrets.status()
+        data["readiness"] = environment_readiness(self.root, self.secrets, self.git)
+        data["github_secrets"] = None
+        data["github_secrets_error"] = None
+        if include_github and data["readiness"]["gh_authed"] and data["readiness"]["git_ok"]:
+            try:
+                ci = GitHubCI(self.git)
+                data["github_secrets"] = ci.list_secrets()
+                data["github_repository"] = ci.repo
+            except (GitError, OSError, subprocess.SubprocessError) as exc:
+                data["github_secrets_error"] = str(exc)
+        return data
+
+    def save_secrets(self, body):
+        values = body.get("values") if isinstance(body.get("values"), dict) else {}
+        clear = body.get("clear") if isinstance(body.get("clear"), list) else []
+        self.secrets.save(values, clear)
+        return self.secrets_status(include_github=False)
+
+    def test_feishu(self, body):
+        return self.secrets.test_feishu(
+            webhook=body.get("webhook") or "",
+            secret=body.get("secret") or "",
+        )
+
+    def sync_secrets_github(self, body):
+        requested = body.get("keys")
+        if requested is not None:
+            keys = _array(requested, "密钥列表", maximum=50)
+            invalid = [k for k in keys if k not in SPEC_BY_KEY]
+            if invalid:
+                raise ConfigError(f"不支持的密钥项：{', '.join(invalid)}")
+        else:
+            keys = list(SPEC_BY_KEY)
+        effective = self.secrets.effective_values()
+        pairs = {k: effective[k] for k in keys if effective.get(k)}
+        if not pairs:
+            raise ConfigError("本机还没有已保存的密钥可同步，请先填写并保存")
+
+        def work(log):
+            ci = GitHubCI(self.git)
+            log(f"正在向 {ci.repo} 同步 {len(pairs)} 项 GitHub Actions Secrets")
+            result = ci.set_secrets(pairs)
+            log("已同步：" + "、".join(result["synced"]))
+            return result
+
+        return self.jobs.submit("github_secrets", work, token="github_secrets")
+
+    def eval_cases(self, body=None):
+        path = self.data / "eval_set.json"
+        if body is None:
+            raw = read_state(path)
+            cases = raw.get("cases") if isinstance(raw, dict) and isinstance(raw.get("cases"), list) else []
+            return {"cases": cases, "domain_enabled": bool((self.config().get("domain") or {}).get("enabled", True))}
+        cases = body.get("cases")
+        if not isinstance(cases, list) or len(cases) > 100:
+            raise ConfigError("cases 须为列表，最多 100 条")
+        cleaned = []
+        for idx, item in enumerate(cases, 1):
+            if not isinstance(item, dict):
+                raise ConfigError(f"第 {idx} 条自检样例格式无效")
+            title = str(item.get("title") or "").strip()
+            if not title:
+                raise ConfigError(f"第 {idx} 条自检样例缺少标题 (title)")
+            cid = str(item.get("id") or f"case-{idx}").strip()
+            entry = {"id": cid, "title": title}
+            if item.get("abstract"):
+                entry["abstract"] = str(item["abstract"]).strip()
+            if "in_domain" in item and item["in_domain"] is not None:
+                entry["in_domain"] = bool(item["in_domain"])
+            for field in ("arxiv_id", "doi", "seed_topic", "direction", "distinct_from"):
+                if item.get(field):
+                    entry[field] = str(item[field]).strip()
+            if "passes_gate" in item and item["passes_gate"] is not None:
+                entry["passes_gate"] = bool(item["passes_gate"])
+            cleaned.append(entry)
+        with file_lock(self.state_lock):
+            atomic_write(path, json.dumps({"cases": cleaned}, ensure_ascii=False, indent=2) + "\n")
+        return {"cases": cleaned, "domain_enabled": bool((self.config().get("domain") or {}).get("enabled", True))}
+
     def store(self):
         cfg = self.config()
         return closing(Store(self.root / cfg.get("state_db", DEFAULT_STATE_DB)))
@@ -134,11 +217,13 @@ class Console:
             status = self.git.status()
         except (OSError, subprocess.SubprocessError, GitError):
             status = {}
+        opts = self.options()
         return {**status, "last_run": runs[0] if runs else None,
                 "manifest_at": read_state(self.data / "zotero_manifest.json").get("generated_at"),
                 "active_jobs": sum(row["status"] in ACTIVE for row in self.jobs.list()),
-                "local_schedule": bool(self.options().get("local_schedule")),
-                "pull_at": self.options().get("pull_at")}
+                "local_schedule": bool(opts.get("local_schedule")),
+                "auto_pull": bool(opts.get("auto_pull", True)),
+                "pull_at": opts.get("pull_at")}
 
     def papers(self, query):
         with self.store() as store:
@@ -359,7 +444,7 @@ class Console:
             if days is not None:
                 args += ["--days", str(days)]
             with subprocess.Popen(args, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  text=True, env=os.environ | {"PYTHONUNBUFFERED": "1"}) as process:
+                                  text=True, env=self.secrets.merged_env() | {"PYTHONUNBUFFERED": "1"}) as process:
                 for line in process.stdout:
                     log(line)
                 if process.wait():
@@ -381,6 +466,12 @@ class Console:
             return result
 
         return self.jobs.submit("eval", work, token="eval")
+
+    def set_sync_mode(self, auto_pull):
+        if not isinstance(auto_pull, bool):
+            raise ConfigError("auto_pull 须为布尔值")
+        self.option("auto_pull", auto_pull)
+        return {"auto_pull": auto_pull}
 
     def set_schedule(self, enabled):
         if not isinstance(enabled, bool):
@@ -416,7 +507,7 @@ class Console:
                 options = self.options()
                 if current >= next_pull:
                     next_pull = current + 1800
-                    if (self.root / ".git").exists():
+                    if options.get("auto_pull", True) and (self.root / ".git").exists():
                         self.git_job({})
                 minutes = int((options.get("zotero") or {}).get("auto_sync_minutes") or 0)
                 if minutes and current >= next_zotero:
@@ -564,6 +655,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/jobs": lambda: {"jobs": app.jobs.list()}, "/api/config": app.editor.get,
             "/api/watchlist": app.watchlist, "/api/zotero/tree": app.zotero_tree,
             "/api/github/ci": app.github_status, "/api/github/proxy": app.github_proxy,
+            "/api/secrets": app.secrets_status, "/api/eval-cases": app.eval_cases,
         }
         if path in endpoints:
             self.send_json(endpoints[path]())
@@ -598,10 +690,16 @@ class Handler(BaseHTTPRequestHandler):
     def write_request(self, path, body):
         app = self.app
         if self.command == "PUT":
-            if path != "/api/config":
-                raise ApiError(404, "操作不存在")
-            self.send_json(app.editor.save(body.get("config"), body.get("revision")))
-            return
+            if path == "/api/config":
+                self.send_json(app.editor.save(body.get("config"), body.get("revision")))
+                return
+            if path == "/api/secrets":
+                self.send_json(app.save_secrets(body))
+                return
+            if path == "/api/eval-cases":
+                self.send_json(app.eval_cases(body))
+                return
+            raise ApiError(404, "操作不存在")
         handlers = {
             "/api/feedback": lambda: app.feedback(body), "/api/read": lambda: app.mark_read(body),
             "/api/config/validate": lambda: app.editor.save(body.get("config"), body.get("revision"), validate_only=True),
@@ -611,7 +709,10 @@ class Handler(BaseHTTPRequestHandler):
             "/api/git/sync": lambda: app.git_job(body, push=True),
             "/api/github/ci": lambda: app.github_job(body),
             "/api/github/proxy": lambda: app.github_proxy(body),
+            "/api/secrets/test-feishu": lambda: app.test_feishu(body),
+            "/api/secrets/sync-github": lambda: app.sync_secrets_github(body),
             "/api/schedule": lambda: app.set_schedule(body.get("enabled")),
+            "/api/sync-mode": lambda: app.set_sync_mode(body.get("auto_pull")),
             "/api/schedule/tick": app.schedule_tick,
         }
         if path in handlers:

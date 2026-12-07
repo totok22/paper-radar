@@ -1,15 +1,145 @@
-# paper-radar：自动驾驶方向每日论文雷达
+# Paper Radar：全领域学术论文追踪与飞书推送雷达
 
 [![daily](https://github.com/totok22/paper-radar/actions/workflows/daily.yml/badge.svg)](https://github.com/totok22/paper-radar/actions/workflows/daily.yml)
 [![tests](https://github.com/totok22/paper-radar/actions/workflows/ci.yml/badge.svg)](https://github.com/totok22/paper-radar/actions/workflows/ci.yml)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-> Daily autonomous-driving paper radar (motion planning / control / scenario generation): multi-source recall → embedding prefilter → LLM review → Feishu push.
+> 面向任意研究方向的自动论文雷达（默认仓库含自动驾驶方向完整示例）：**多源召回 → 嵌入预筛 → LLM 精审与中文摘要 → 质量信号加权 → 飞书卡片推送 + 本机阅读控制台**。
 
-每天从 **arXiv / OpenAlex / 目标期刊 / Semantic Scholar 推荐 / DeepSeek 网页搜索** 召回新论文，去重后按课题组子方向做嵌入预筛（**每个子方向单独打分，取最大**），用 `domain` 配置筛选结构化道路和越野地面车辆，把 Top-K 交给 LLM 精审，叠加刊会、代码、机构、Hugging Face、OpenReview 等质量信号，用 MMR 去冗余并留一个探索位，按「运动规划 / 运动控制 / 场景生成」推到飞书。
+支持 **macOS / Windows / Ubuntu**，并支持以下 **3 种使用模式**，按你的习惯任选其一：
 
-云端定时推送到飞书。本机控制台提供阅读、PDF 下载、Zotero 去重、引用追踪和配置编辑。
+| 使用模式 | 适合谁 | 本机需要装什么 |
+|---|---|---|
+| **模式 A：纯云端零安装** | 不想在本机装任何东西，只想浏览器改配置自动收飞书 | **什么都不用装**（只需 GitHub 账号 + 飞书群） |
+| **模式 B：纯本地运行** | 不想用 GitHub Actions / `gh`，只在自己电脑跑 | Python 3.12+（支持 macOS / Windows / Ubuntu） |
+| **模式 C：本地控制台 + 云端协同** | 云端无人值守定时推送，本机可视化配密钥、看日报、下 PDF、同步 Zotero | Python 3.12+、Git、可选 `gh` CLI |
+
+---
+
+## 快速开始
+
+### 模式 A：纯云端零安装（浏览器 5 分钟跑起来）
+
+1. **Fork 本仓库**到你自己的 GitHub 账号。
+2. **开启工作流写权限**：进入你 Fork 的仓库 → **Settings → Actions → General → Workflow permissions** → 勾选 **Read and write permissions** → Save。
+3. **一键清空作者历史并套用通用模板**（如你是其他研究领域）：
+   - 打开 **Actions → `paper-radar init (纯云端初始化)` → Run workflow**，在输入框填入 `RESET` 并运行。
+   - 完成后仓库会自动切换为干净的通用模板（`config.example.yaml`），清空作者的历史推送记录。
+4. **添加云端密钥**：进入 **Settings → Secrets and variables → Actions → New repository secret**：
+   - 推送必需：`FEISHU_WEBHOOK`、`FEISHU_SECRET`（获取方式见下方[飞书配置教程](#飞书机器人配置教程)）
+   - 强烈推荐：`LLM_API_KEY`（推荐 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys)，不填也可运行但无中文摘要）
+   - 其他可选 Key 见下方[环境变量与密钥一览](#环境变量与密钥一览)。
+5. **在 GitHub 网页修改 `config.yaml`**：
+   - 修改 `sources.arxiv.categories`（如 `cs.AI`、`cs.CL`、`cs.CV`、`cs.RO`）和 `topics` 为你的研究方向。
+   - 定时周期在 `.github/workflows/daily.yml` 的 `schedule.cron` 中修改（默认 `30 0 * * 1` = 北京时间每周一 08:30；改为 `30 0 * * *` 即每天 08:30）。
+6. **测试运行**：打开 **Actions → `paper-radar daily` → Run workflow**，`dry_run` 选 `true` 可试跑，`false` 立即推送飞书。
+
+---
+
+### 模式 B：纯本地运行（macOS / Windows / Ubuntu，不依赖 GitHub）
+
+> 前置条件：**Python 3.12+**、**Git**（或直接下载本仓库 ZIP）。不需要 Fork，也不需要安装 GitHub CLI（`gh`）。
+
+#### 1. 克隆并安装依赖
+
+**macOS / Ubuntu：**
+```bash
+git clone https://github.com/totok22/paper-radar.git
+cd paper-radar
+# Ubuntu 如提示缺少 venv 模块，先执行：sudo apt update && sudo apt install -y python3-venv xdg-utils
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-local.txt
+```
+
+**Windows (PowerShell)：**
+```powershell
+git clone https://github.com/totok22/paper-radar.git
+cd paper-radar
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-local.txt
+```
+
+#### 2. 初始化干净工作区（新用户强烈建议执行）
+
+如果你不是做自动驾驶方向，或者不想看到作者的历史记录，运行一条命令即可重置为通用模板并关闭后台自动拉取上游 GitHub：
+
+```bash
+# macOS / Ubuntu
+python -m paper_radar init --force --clean-reports --local-only
+
+# Windows (PowerShell)
+.\.venv\Scripts\python.exe -m paper_radar init --force --clean-reports --local-only
+```
+
+#### 3. 启动可视化控制台
+
+```bash
+# macOS / Ubuntu
+python -m paper_radar ui
+
+# Windows (PowerShell)
+.\.venv\Scripts\python.exe -m paper_radar ui
+```
+
+浏览器打开 **[http://127.0.0.1:8765](http://127.0.0.1:8765)**：
+1. 进入 **「方向与配置 → 飞书与密钥」**：可视化填写 `FEISHU_WEBHOOK`、`FEISHU_SECRET`（内附图文教程，点 **「发送测试消息到飞书」** 当场验证）以及 DeepSeek `LLM_API_KEY`，点击保存（写入本机 `.env`，绝不上传 Git）。
+2. 在 **「方向与配置 → 研究子方向」** 添加你自己的研究主题，在 **「推送频率」** 选择北京时间周期（如每周一 08:30 或每天 08:30）。
+3. 进入 **「运行与同步」**：点 **「试运行（不发飞书）」** 看结果，满意后点 **「正式运行」**，或点击 **「开启本机定时推送」** 自动定时运行。
+
+> 三端开机自启脚本见 [本机操作说明](docs/LOCAL_CONSOLE.md)（macOS `launchd` / Windows 任务计划 `local/windows/console.ps1` / Ubuntu `systemd --user` `local/linux/install.py`）。
+
+---
+
+### 模式 C：本地控制台 + GitHub 云端协同
+
+在模式 B 基础上，如果你 Fork 了仓库并希望 **GitHub 云端 24 小时定时推送 + 本机阅读/下 PDF/Zotero 去重**：
+1. 安装 [GitHub CLI (`gh`)](https://cli.github.com/) 并运行 `gh auth login`。
+2. 在本机控制台 **「方向与配置 → 飞书与密钥」** 填完密钥并保存后，点 **「一键同步到 GitHub 云端 Secrets」**。
+3. 改完方向/Zotero 清单后，点右上角 **「推送配置到云端」**；看最新日报点 **「拉取云端日报」**。
+
+---
+
+## 飞书机器人配置教程
+
+在本地控制台「方向与配置 → 飞书与密钥」页面已内置本图文教程和一键测试按钮：
+
+1. 创建一个飞书群聊（也可以拉一个仅自己或课题组的群）。
+2. 进入群聊 **群设置 → 群机器人 → 添加机器人 → 自定义机器人**。
+3. 复制生成的 **Webhook 地址**，填为 `FEISHU_WEBHOOK`。
+4. 在安全设置中开启 **签名校验**，复制签名密钥，填为 `FEISHU_SECRET`。
+
+官方完整指南：[飞书开放平台 · 自定义机器人使用指南](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)
+
+<p>
+  <img src="https://sf3-cn.feishucdn.com/obj/open-platform-opendoc/6370938ba204435cf190a93a53bd4d83_GKfn5wQXke.png?height=1478&lazyload=true&maxWidth=600&width=2284" alt="添加飞书自定义机器人" width="48%">
+  <img src="https://sf3-cn.feishucdn.com/obj/open-platform-opendoc/f18a644caf39b0ba7ad58a88758a6183_rkhZ9XrUTB.png?height=1130&lazyload=true&maxWidth=600&width=1648" alt="复制 Webhook 与签名密钥" width="48%">
+</p>
+
+---
+
+## 环境变量与密钥一览
+
+本地保存在 `.env`（`paper_radar` 会自动读取，无需手动 `export`，且 `.env` 已被 `.gitignore` 忽略）；云端保存在 GitHub 仓库的 **Settings → Secrets and variables → Actions**。模板见 [.env.example](.env.example)。
+
+| 变量名 | 必需程度 | 说明与申请入口 |
+|---|---|---|
+| `FEISHU_WEBHOOK` | 推送飞书必需 | 飞书群自定义机器人 Webhook 地址 |
+| `FEISHU_SECRET` | 推荐 | 飞书机器人签名校验密钥 |
+| `LLM_API_KEY` | 强烈推荐 | 推荐 **[DeepSeek 开放平台](https://platform.deepseek.com/api_keys)**（也支持任意 OpenAI 兼容接口）；不填则退回启发式打分，无中文 TL;DR |
+| `LLM_BASE_URL` | 可选 | 默认 `https://api.deepseek.com` |
+| `LLM_MODEL` | 可选 | 默认 `deepseek-flash` |
+| `EMBED_API_KEY` / `EMBED_BASE_URL` / `EMBED_MODEL` | 可选 | 嵌入模型（如 [硅基流动 SiliconFlow](https://cloud.siliconflow.cn/) `Qwen/Qwen3-Embedding-8B`）；不填自动退回本地 TF-IDF |
+| `S2_API_KEY` | 推荐 | [Semantic Scholar API Key](https://www.semanticscholar.org/product/api#api-key-form)（避免匿名限速；全端点共用 1.1s 限速） |
+| `OPENALEX_EMAIL` / `OPENALEX_API_KEY` | 可选 | [OpenAlex](https://openalex.org/settings/api) 礼貌池邮箱与 Key；邮箱同时用于 Unpaywall |
+| `UNPAYWALL_EMAIL` | 可选 | 不填则复用 `OPENALEX_EMAIL` |
+| `CORE_API_KEY` | 可选 | [CORE v3 API](https://core.ac.uk/services/api) 机构仓库检索；不填自动跳过 |
+| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_RECEIVE_ID` / `FEISHU_RECEIVE_ID_TYPE` | 可选 | [飞书自建应用](https://open.feishu.cn/app)（四项齐全才会把 PDF 文件直接发进会话，缺任一项仅发卡片） |
+
+---
+
+## 架构与核心流程
 
 ```
 sources/    arxiv · openalex · journals(ISSN) · semantic_scholar · deepseek_search · rss
@@ -18,162 +148,53 @@ interests/  config · feedback · zotero(可选) · seeds
 rank/       embed(API → 本地模型 → TF-IDF，API 向量缓存) · signals · llm · score
 pdf.py      arXiv PDF，以及 OpenAlex / Unpaywall / S2 / HAL / CORE / OpenAIRE 的开放获取 PDF
 push/       飞书卡片（含 PDF 按钮）· 可选自建应用发送 PDF 文件 · Markdown/HTML 日报
+local/      本机可视化控制台（阅读 / 下载 / Zotero / 引用追踪 / 配置与密钥管理 / 跨平台自启）
 ```
 
-## 本地运行
+### 飞书卡片与自建应用发文件
+
+每个大方向一张卡片（单条控制在约 18KB，低于自定义机器人 20KB 限制），含分数徽章、子方向、中文 TL;DR、推荐理由，以及 PDF / arXiv / DOI / 代码按钮。
+
+PDF 链接仅对最终入选论文解析，顺序为：arXiv → S2 `externalIds.ArXiv` / `openAccessPdf` → OpenAlex → Unpaywall → HAL → CORE → OpenAIRE → arXiv 标题检索 → DeepSeek（仅当仍无 PDF）。非 arXiv 链接会校验 `%PDF` 字节头（HAL 机构门户校验路径形状）。
+
+如需把 PDF 文件直接发进飞书群/私聊（自定义机器人不支持发文件）：
+1. 在 [飞书开放平台](https://open.feishu.cn/app) 创建企业自建应用，复制 `FEISHU_APP_ID` 和 `FEISHU_APP_SECRET`。
+2. 「添加应用能力」启用机器人，开通权限 `im:message`、`im:message:send_as_bot`、`im:resource` 并发布版本，将机器人拉进目标群。
+3. 获取群 `chat_id`（`oc_...`，`FEISHU_RECEIVE_ID_TYPE=chat_id`）或个人 `open_id`（`FEISHU_RECEIVE_ID_TYPE=open_id`）填入 `FEISHU_RECEIVE_ID`。国际版 Lark 可设 `FEISHU_OPEN_BASE=https://open.larksuite.com`。
+
+### 命令行用法
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements-local.txt
-python -m paper_radar ui
-```
-
-打开 [本机控制台](http://127.0.0.1:8765)。macOS 登录自启、Zotero 映射和校园网下载见 [本机操作说明](docs/LOCAL_CONSOLE.md)。
-
-预演使用 `python -m paper_radar run --dry-run`。预演生成 Markdown、HTML 和飞书卡片 JSON。
-
-没有 `LLM_API_KEY` 时用嵌入 + 质量信号做启发式评分，卡片里会标明「启发式」，TL;DR 不是模型写的中文。配上 key 之后才有中文 TL;DR 和推荐理由。
-
-```bash
-export LLM_API_KEY=sk-...
-export LLM_BASE_URL=https://api.deepseek.com    # 带不带 /v1 都可以
-export LLM_MODEL=deepseek-flash                  # 也可用 deepseek-v4-pro
-export EMBED_API_KEY=...
-export EMBED_BASE_URL=https://api.siliconflow.cn/v1
-export EMBED_MODEL=Qwen/Qwen3-Embedding-8B
-python -m paper_radar run --dry-run
-python -m paper_radar run                        # 真正推送，需要 FEISHU_WEBHOOK
-```
-
-## GitHub Actions
-
-每天 **00:30 UTC（北京时间 08:30）** 跑 `.github/workflows/daily.yml`。仓库 Settings → Secrets and variables → Actions：
-
-| Secret | 必需 | 说明 |
-|---|---|---|
-| `FEISHU_WEBHOOK` | 推送卡片时需要 | 群自定义机器人 Webhook |
-| `FEISHU_SECRET` | 推荐 | 机器人签名校验密钥 |
-| `LLM_API_KEY` | 推荐 | DeepSeek 等 OpenAI 兼容接口 |
-| `LLM_BASE_URL` | 可选 | 默认 `https://api.deepseek.com` |
-| `LLM_MODEL` | 可选 | 默认 `deepseek-flash` |
-| `S2_API_KEY` | 推荐 | Semantic Scholar。所有端点合计 **1 次/秒**，代码里按 1.1 秒间隔共用一个限速器 |
-| `OPENALEX_API_KEY` / `OPENALEX_EMAIL` | 可选 | OpenAlex；邮箱也用于 Unpaywall |
-| `UNPAYWALL_EMAIL` | 可选 | 不填则用 `OPENALEX_EMAIL` |
-| `CORE_API_KEY` | 可选 | CORE v3 机构仓库检索；不填就跳过 CORE（匿名请求很快 429） |
-| `EMBED_API_KEY` / `EMBED_BASE_URL` / `EMBED_MODEL` | 可选 | 不填则用 TF-IDF |
-| `FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_RECEIVE_ID` / `FEISHU_RECEIVE_ID_TYPE` | 可选 | 四个都有才会把 PDF 文件发到飞书；缺任何一个只发卡片 |
-
-在仓库 Settings → Actions → General 中给工作流启用写入权限。云端提交文本状态和报告。并发推送按论文键与事件时间合并，遇到同一配置字段冲突会保留错误信息。
-
-在 Actions → paper-radar daily 中以 `dry_run=true` 预演。报告和卡片 JSON 保存在 Actions artifact 中，保留 14 天。运行统计包括 `per_source`、`selected` 和 `with_pdf`。
-
-`workflow_dispatch` 的 `days` 会放宽全局 `lookback_days`；S2 / journals / DeepSeek 的自有窗口取「全局窗口」和「各自下限」的较大值，所以 `--days 30` 回补时它们也会跟着放宽到 30 天。
-
-## 飞书卡片
-
-每个大方向一张卡片（太长会拆成多张，单条控制在约 18KB，低于自定义机器人 20KB 限制）。每篇有：
-
-- 分数徽章、子方向、中文 TL;DR、为什么推荐
-- **PDF 按钮**：只对最终入选的论文解析，顺序是 arXiv → S2 `externalIds.ArXiv` / `openAccessPdf` → OpenAlex 全部 location → Unpaywall 全部 `oa_locations` → HAL → CORE → OpenAIRE → arXiv 标题检索 → DeepSeek（仅当仍没有 PDF）。非 arXiv 链接要做一次 `Range: bytes=0-1023`，正文以 `%PDF` 开头才保留；HAL 的 deposit 文件在 JS 验证墙后面，机器人读到的是 HTML，所以不做字节检查，改为只认地址形状：主机是 `hal.science`、`*.hal.science`、`*.ccsd.cnrs.fr`、`*.archives-ouvertes.fr` 或 `hal.*.fr` 机构门户，且路径是 `/<hal-id>/document` 或 `/<hal-id>/file/*.pdf`（只看路径，不看查询串）。不管链接来自 HAL、CORE 还是 OpenAlex，规则相同，验证交给浏览器。按钮写成 `PDF (arXiv preprint)` 或 `PDF (accepted)` / `PDF (published)`。没有开放获取 PDF 的期刊论文不编造文件链接，改给 DOI，并在 `institution.enabled` 时加北京理工大学 WebVPN 和 CARSI（IEEE / ScienceDirect PII）
-- arXiv、DOI、代码按钮（摘要或备注里出现 `github.com/owner/repo` 时）
-
-### 自定义机器人（卡片）
-
-1. 群设置 → 群机器人 → 添加 → 自定义机器人。
-2. Webhook 存为 `FEISHU_WEBHOOK`。
-3. 安全设置选签名校验，密钥存为 `FEISHU_SECRET`。
-4. 自定义机器人**不能发文件**，所以 PDF 文件要走下面的自建应用。
-
-### 自建应用（可选，把 PDF 文件发进会话）
-
-不配置下面的环境变量时，这条路径完全关闭。
-
-1. 打开 [飞书开放平台](https://open.feishu.cn/app) → 创建**企业自建应用**。
-2. 「凭证与基础信息」复制 App ID、App Secret → `FEISHU_APP_ID`、`FEISHU_APP_SECRET`。
-3. 「添加应用能力」打开**机器人**。
-4. 「权限管理」开通并发布版本：
-   - `im:message`
-   - `im:message:send_as_bot`（以应用身份发消息）
-   - `im:resource`（上传文件；控制台里也可能写成上传图片/文件资源）
-5. 创建版本、让管理员审核通过，然后把这个机器人拉进目标群。
-6. 拿接收方 ID（开放平台 → API 调试台，使用该应用的 tenant token）：
-   - 群：`GET /open-apis/im/v1/chats`，用返回里 `oc_` 开头的 `chat_id`。`FEISHU_RECEIVE_ID_TYPE=chat_id`
-   - 个人：通过手机号或邮箱获取用户 ID，用 `open_id`。`FEISHU_RECEIVE_ID_TYPE=open_id`（这也是缺省值）
-7. `FEISHU_RECEIVE_ID` 填上一步的 ID。
-
-运行时会取 `tenant_access_token`，下载综合分最高的 `pdf.push_top_n` 篇（默认 5）直接 PDF，单文件超过 `pdf.max_bytes`（默认 20MB；飞书上传上限 30MB）就跳过，再 `POST /open-apis/im/v1/files`（`file_type=pdf`）并作为文件消息发送。`--dry-run` 只在日志里列出将要发送的文件，不下载、不上传。
-
-国际版 Lark 可设 `FEISHU_OPEN_BASE=https://open.larksuite.com`。
-
-## 打分（每天大约十几次 S2 请求）
-
-1. **召回**：arXiv 全量小类 + 大类关键词；OpenAlex 按子方向检索；ISSN 期刊；S2 用正/负种子做推荐；DeepSeek 网页搜索（见下）。某个源失败只记日志，其他源继续。
-2. **去重**：arXiv ID、DOI、OpenAlex ID 和规范化标题。标题保留中文，并对全角字符做兼容归一化。同一篇在多个源出现时合并摘要、PDF 和代码链接。
-3. **领域过滤**：`domain` 定义研究对象、排除词和方向规则。越野地面车辆可与四足机器人做实验对比。排序只用领域内候选填补方向配额。
-4. **子方向画像**：描述文本，加上最多几条正种子摘要（缓存过的不再请求）。分数是「画像相似度」和「最接近的种子」的加权，再减去负例（每个子方向都带一段机械臂/仓储/足式负例），然后**取各子方向的最大值**。路径跟踪、MPC、控制器、状态估计、动力学辨识、参数整定，如果和运动控制只差 `0.12` 以内，就归到运动控制。标题是轨迹规划或运动预测的论文不占这个名额，当天没有合格控制论文就留空。低于 `ranking.min_emb` 的丢掉，但至少保留 `min_keep` 篇领域内论文。另外每个方向按 `direction_keep`（默认 6）用更低的 `direction_min_emb`（默认 0.22）补进 LLM 池，只替换已经超额的方向。
-5. **精审**：只评 Top-K。LLM 按批（默认 4 篇）返回 JSON；坏 JSON 会重试，再退回单篇。模型默认 `deepseek-flash`。相关度范围由 `domain.scope_prompt` 给出，分数限定为 1～10。相关度低于 `min_relevance`（默认 5）的丢掉。
-6. **质量信号**：arXiv comments 里的录用信息、基准/真车关键词、代码链接、OpenAlex 机构、S2 h-index（同一次 `paper/batch` 也取 `externalIds` 和 `openAccessPdf`，缺 h-index 才 `author/batch`）、引用数、HF 日榜、OpenReview 公开评分（失败则跳过）。PDF 解析放在选出最终名单之后，见上面的按钮说明。
-7. **多样性**：MMR，外加 `exploration_slots`（默认 1）留给还没出现的子方向。最终名单里每个有候选的方向至少 `per_direction_min`（默认 1）篇，运动控制单独至少 `direction_mins.运动控制`（默认 2）篇：从已经超额的方向里换，不增加总篇数。某个方向当天没有领域内候选就留空。空位不会用机械臂或仓储论文去填。
-
-### DeepSeek 网页搜索
-
-`sources.deepseek_search` 调用 `POST https://api.deepseek.com/v1/tools/search`，鉴权是 `Bearer LLM_API_KEY`（和审稿用同一把密钥，没有单独的 secret）。每个子方向每天大约 3 条查询：`site:arxiv.org`、`site:ieeexplore.ieee.org OR site:sciencedirect.com`，以及一条 OpenReview / arXiv 的英文变体，都带 `after:`（默认今天往前 7 天）和最多 50 条结果。四个运动控制子方向各多一条专用查询（场景自适应调参、VLM 到 MPC 权重、轮胎/动力学辨识、学习型 MPC 与路径跟踪），同样限制在 arXiv 或 IEEE 上。`rerank_score` 低于 `min_rerank_score`（默认 1.0；官方把 ≥1.5 视为高质量）的丢掉。
-
-只保留 `allow_domains` 里的学术站点（含 Vehicle System Dynamics 的 `tandfonline.com`）。CSDN、GitHub、博客和个人主页不在表里，直接丢掉。arXiv 链接会认 `/abs`、`/pdf`、`/html`、版本号和 `#fragment`，然后用 arXiv API 把摘要补全。期刊链接能从 URL 抽出 DOI 就用 DOI；否则按标题问 OpenAlex，不放心再问 Crossref。已经有 DOI 但缺作者或发表日期的，再按 DOI 问一次 OpenAlex，没有再问 Crossref（`biblio_lookups`，默认 24，不计入 DeepSeek 搜索费用）。学术库摘要优先于网页摘要。返回字段里的 `date` 可能是抓取时间，不当作发表日期。
-
-搜索按次计费（约 $0.75 / 1000 次成功请求），不按返回条数。`max_requests` 默认 48（11 个子方向 × 3 ≈ 33，加上 4 条控制专用查询）。没配 `LLM_API_KEY`、单条查询失败、或额度用完，都只记日志，不影响其他源。
-
-arXiv 全量类是 `cs.RO`、`eess.SY`（原本就有）和 `cs.SY`。`cs.CV` / `cs.LG` / `cs.AI` 额外认 path tracking、vehicle dynamics、tire model、lateral / longitudinal control、lane keeping、adaptive cruise。期刊 ISSN 增加 Vehicle System Dynamics（`0042-3114`）和 Control Engineering Practice（`0967-0661`）。OpenAlex 会对带 `extra_queries` 的子方向再检索一次。
-
-Semantic Scholar 的限速在 `paper_radar/s2.py`：全进程一个时钟，间隔 `min_interval`（1.1 秒），429 读 `Retry-After` 或指数退避，单次运行超过 `max_requests`（300）就停止再请求并继续用已经拿到的数据。种子摘要写在 SQLite 缓存里，第二天不会重复拉。推荐结果常是稍旧的经典论文，所以 S2 用「全局 `lookback_days`」和「`sources.semantic_scholar.lookback_days`（默认 14 天）」的较大值：日常运行看 14 天，`--days 30` 回补时会跟到 30 天。连续 `max_failures`（默认 2）个子方向失败就跳过剩余 S2，避免把运行时间耗在重试上。
-
-## 反馈和周报
-
-卡片底部有 paper key（如 `arxiv:2401.00001`）：
-
-```bash
+python -m paper_radar ui                          # 启动本地可视化控制台 (http://127.0.0.1:8765)
+python -m paper_radar validate                    # 校验 config.yaml
+python -m paper_radar run --dry-run               # 试运行（不发飞书、不写历史）
+python -m paper_radar run --days 7                # 正式运行并回溯最近 7 天
 python -m paper_radar feedback like arxiv:2401.00001
-python -m paper_radar feedback dislike arxiv:2401.00001
-python -m paper_radar feedback like 2401.00001 --topic scen_diffusion
-python -m paper_radar recent
-python -m paper_radar weekly --dry-run
+python -m paper_radar recent                      # 查看最近推送
+python -m paper_radar weekly --dry-run            # 生成周报
+python -m paper_radar init --force --clean-reports --local-only
 ```
 
-点赞会变成该子方向的 S2 正种子和嵌入文本，点踩变成负种子。也可以用 Actions → **paper-radar feedback** 手动触发。
+### 打分与 DeepSeek 网页搜索
 
-`weekly.weekday: 0` 表示周一（北京时间）附带一份近 7 天周报。`-1` 关闭。`weekly` 子命令不看星期几，随时可以生成。
+1. **召回**：arXiv + OpenAlex + 目标期刊 ISSN + Semantic Scholar 正/负种子推荐 + DeepSeek 网页搜索（可选）+ RSS（可选）。单源失败只记日志，不影响其他源。
+2. **去重**：arXiv ID、DOI、OpenAlex ID 和规范化标题（保留中文，兼容全角字符）。
+3. **领域过滤**：可在 `config.yaml` 的 `domain` 段配置对象词、排除词和方向门槛；通用模板默认关闭（`domain.enabled: false`），不限制研究学科。
+4. **预筛与精审**：先按各子方向画像与正/负种子做嵌入打分并取最大值，Top-K 交由 LLM（默认 `deepseek-flash`）批量精审输出相关度、新颖性、实验严谨度、中文 TL;DR 与推荐理由，叠加顶会/代码/引用/HF/OpenReview 等质量信号后做 MMR 多样性重排。
+5. **DeepSeek 网页搜索**（`sources.deepseek_search`，默认在通用模板中关闭）：复用 `LLM_API_KEY` 调用 DeepSeek Search API，按次计费，仅保留白名单学术站点并优先用学术库补全正式摘要。
 
-## 测试
+---
+
+## Zotero、专题调研与测试
+
+- **Zotero 去重与种子**：控制台读取本机 Zotero 本地 API 或 `~/Zotero/zotero.sqlite` 只读快照，脱敏清单导出到 `data/zotero_manifest.json`（集合名、笔记与附件路径留在本地）。
+- **Agent Skill**：仓库自带 [Paper Radar Skill](skills/paper-radar/SKILL.md)，支持引文滚雪球、参考文献核验、批量下载和 Zotero 导出。
+- **运行测试**（不访问外网，已覆盖 Ubuntu 与 Windows CI）：
 
 ```bash
 pip install -r requirements-dev.txt
 python -m pytest -q
 ```
-
-单测不访问外网（LLM、嵌入、HTTP、飞书、S2 都是假的）。CI 在 `.github/workflows/ci.yml`。
-
-## Zotero 和专题调研
-
-控制台读取本机 Zotero，并生成云端可读的脱敏清单。集合映射后的公开论文标识可补充各方向的正种子。
-
-仓库自带 [Paper Radar Skill](skills/paper-radar/SKILL.md)，可以查询引用和版本、生成排除表、批量下载以及导出参考文献。
-
-## 调配置
-
-- `topics[].description` 用英文写清对象和方法；`positive` 用 S2 认的 id（`ARXIV:2310.03026`、`DOI:10.…`）。
-- `ranking.top_k` 决定 LLM 成本，`top_n` 是每天推送篇数，`per_topic_max` 防止一个子方向占满。
-- 期刊分级在 `paper_radar/rank/signals.py` 的 `TIER1/2/3`。
-
-## 已知限制
-
-- 没配 LLM key 就没有模型写的中文 TL;DR，DeepSeek 网页搜索也会跳过。
-- 领域过滤看的是标题和摘要。除了 vehicle / driving / traffic，也认 path tracking、tire、steering、yaw-rate、chassis、lane keeping、ACC、electric vehicle。通篇不用这些词的驾驶论文仍会被丢掉。某个方向当天没有领域内候选时，日报里这个方向就是空的。
-- Unpaywall 的请求是 `GET https://api.unpaywall.org/v2/{裸DOI}?email=`。`url_for_pdf` 可以是 `type=printable` 这类不以 `.pdf` 结尾的地址，但入选前会用字节头确认。仓库链接（`/bitstream/`、`?download=1`、`?pdf=render`）同样先确认再放上卡片。HAL / CORE / OpenAIRE 补绿色 OA（作者稿）；CORE 需要 `CORE_API_KEY`，OpenAIRE 未认证约 60 次/小时。403、429、5xx 或人机验证页算「无法验证」，不写进 10 天的空结果缓存，下一天会再试。
-- DeepSeek 或 OpenAlex 补上的发表日期不会使用未来的卷期日期；Crossref 优先 `published-online`。摘要里的 `## Abstract:` 等 Markdown 标题会去掉，避免把日报和卡片拆乱。
-- arXiv 建议 3 秒一次请求；被限流时改抓 `arxiv.org/list/<cat>/new`（只有最近一次公告）。
-- 不配 `S2_API_KEY` 时推荐接口经常 429。限速和退避之后仍失败，就跳过剩余子方向，不影响 arXiv / OpenAlex。
-- OpenAlex 收期刊有几天延迟，`journals.lookback_days` 默认 10 天。
 
 ## License
 

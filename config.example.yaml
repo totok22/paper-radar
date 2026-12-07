@@ -1,0 +1,120 @@
+# ============ Paper Radar 通用配置模板 ============
+# 密钥一律保存在本地 .env 或 GitHub Secrets，不要写进本文件。
+# 新用户可直接运行 `python -m paper_radar init`（或云端运行 init 工作流）生成干净配置。
+
+lookback_days: 3            # 默认召回最近 N 天
+state_db: data/state.sqlite # 旧库兼容入口；持久记录写入 data/*.jsonl，缓存写入 .cache/
+report_dir: reports
+dedup_fuzzy: 0.93
+
+schedule:
+  cron: "30 0 * * 1"        # 00:30 UTC 每周一 = 北京时间每周一 08:30
+  auto_lookback: true
+  min_lookback_days: 3
+  max_lookback_days: 14
+
+# 领域过滤：通用模板默认关闭；如需强限定特定研究领域，设为 true 并填写关键词
+domain:
+  enabled: false
+  scope_prompt: ""
+  strong_in: []
+  weak_in: []
+  exclude: []
+  embedding_negative: ""
+  direction_gates: {}
+
+# 可选：校园网 WebVPN / CARSI 跳转链接（仅对无开放获取 PDF 的闭源期刊生效）
+institution:
+  enabled: false
+
+sources:
+  arxiv:
+    enabled: true
+    # 按你的研究领域修改 arXiv 分类，常见如 cs.AI / cs.CL / cs.CV / cs.LG / cs.RO / q-bio / physics
+    categories: [cs.AI, cs.LG]
+    filtered_categories: []
+    category_keywords: []
+    max_results: 300
+  openalex:
+    enabled: true
+    per_topic: 25
+  journals:
+    enabled: false
+    lookback_days: 14
+    per_journal: 20
+    issns: {}
+  semantic_scholar:
+    enabled: true
+    per_seed_limit: 20
+    lookback_days: 14
+  deepseek_search:
+    enabled: false
+    lookback_days: 7
+    max_queries: 3
+  rss:
+    enabled: false
+    feeds: {}
+
+# 研究方向与子方向：按你自己的课题修改
+topics:
+  - id: main_topic_1
+    direction: 核心方向
+    name: 示例子方向一（请改为你的研究主题）
+    description: >-
+      在这里用中英文描述你最关注的研究问题、方法和常见关键词，
+      用于嵌入匹配与 LLM 精审打分。
+    queries:
+      - "large language model reasoning"
+    positive: []
+    negative: []
+
+  - id: main_topic_2
+    direction: 拓展方向
+    name: 示例子方向二（可增删）
+    description: >-
+      填写第二个你关注的子方向描述与检索关键词。
+    queries:
+      - "multimodal agent planning"
+    positive: []
+    negative: []
+
+llm:
+  base_url: https://api.deepseek.com
+  model: deepseek-flash
+  batch_size: 4
+  temperature: 0.2
+  timeout: 90
+
+embedding:
+  provider: auto            # auto: API -> 本地模型 -> TF-IDF
+  local_model: BAAI/bge-small-en-v1.5
+
+ranking:
+  top_k_llm: 24
+  min_emb: 0.25
+  min_keep: 6
+  direction_keep: 6
+  direction_min_emb: 0.18
+  min_relevance: 5
+  final_top_n: 12
+  per_direction_min: 1
+  direction_mins: {}
+  exploration_slots: 1
+  mmr_lambda: 0.72
+
+pdf:
+  push_top_n: 5
+  max_bytes: 20971520
+
+zotero:
+  enabled: true
+  manifest_path: data/zotero_manifest.json
+
+local_downloads:
+  dir: ""
+
+weekly:
+  enabled: false
+  weekday: 0
+  days: 7
+  top_n: 10

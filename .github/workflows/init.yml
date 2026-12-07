@@ -1,0 +1,46 @@
+name: paper-radar init (纯云端初始化)
+
+# 适用于 Fork 本仓库后不想在本机安装任何环境的纯云端用户：
+# 在 GitHub 网页 Actions -> paper-radar init -> Run workflow，输入 RESET 即可一键清空作者历史并套用通用模板。
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "输入 RESET 确认清空现有历史并重置为通用配置模板"
+        required: true
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  init:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify confirmation
+        env:
+          CONFIRM_INPUT: ${{ github.event.inputs.confirm }}
+        run: |
+          if [ "$CONFIRM_INPUT" != "RESET" ]; then
+            echo "请输入 RESET 以确认初始化（防止误操作）。"
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml
+      - name: Reset workspace to generic template
+        run: |
+          python -m scripts.init_workspace --force --clean-reports
+      - name: Commit clean starter state
+        run: |
+          git config user.name "paper-radar-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A config.yaml data/ reports/
+          if git diff --cached --quiet; then
+            echo "仓库已经是干净状态，无需提交。"
+          else
+            git commit -m "chore: initialize clean paper-radar workspace"
+            git push
+          fi

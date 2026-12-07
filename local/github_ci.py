@@ -65,3 +65,32 @@ class GitHubCI:
             "ref": status["branch"], "inputs": {"dry_run": "false"},
         })
         return {"submitted": True, "url": status["url"]}
+
+    def list_secrets(self) -> list[str]:
+        payload = self.api(f"repos/{self.repo}/actions/secrets")
+        rows = payload.get("secrets") or []
+        return sorted(str(row["name"]) for row in rows if isinstance(row, dict) and row.get("name"))
+
+    def set_secrets(self, pairs: dict[str, str]) -> dict:
+        if not pairs:
+            raise GitError("没有可同步到 GitHub 的密钥，请先在下方填写并保存")
+        env = self.git.network_env() | {"GH_PROMPT_DISABLED": "1"}
+        synced: list[str] = []
+        for name, value in pairs.items():
+            try:
+                result = subprocess.run(
+                    ["gh", "secret", "set", name, "--repo", self.repo],
+                    cwd=self.git.root,
+                    env=env,
+                    input=value,
+                    encoding="utf-8",
+                    errors="replace",
+                    capture_output=True,
+                    timeout=25,
+                )
+            except FileNotFoundError as exc:
+                raise GitError("请先安装 GitHub CLI（gh）并运行 gh auth login") from exc
+            if result.returncode:
+                raise GitError(result.stderr.strip() or f"同步 GitHub Secret {name} 失败")
+            synced.append(name)
+        return {"repository": self.repo, "synced": synced}

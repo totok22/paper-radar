@@ -37,7 +37,11 @@ from .secrets_store import SPEC_BY_KEY, SecretsStore, environment_readiness
 
 HOST, PORT = "127.0.0.1", 8765
 WEB = Path(__file__).resolve().parent / "web"
-STATIC = {"index.html", "styles.css", "app.js", "api.js", "pages_papers.js", "pages_workspace.js", "pages_admin.js"}
+STATIC = {
+    "index.html", "styles.css", "app.js", "api.js",
+    "pages_papers.js", "pages_workspace.js", "pages_admin.js",
+    "feishu-guide-1.png", "feishu-guide-2.png",
+}
 LOG = logging.getLogger("paper_radar.console")
 
 
@@ -684,8 +688,13 @@ class Handler(BaseHTTPRequestHandler):
         name = path.lstrip("/") or "index.html"
         if name not in STATIC:
             raise ApiError(404, "页面不存在")
-        kind = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}[Path(name).suffix]
-        self.send_data((WEB / name).read_bytes(), kind + "; charset=utf-8")
+        kinds = {
+            ".html": "text/html; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".js": "text/javascript; charset=utf-8",
+            ".png": "image/png",
+        }
+        self.send_data((WEB / name).read_bytes(), kinds[Path(name).suffix])
 
     def write_request(self, path, body):
         app = self.app

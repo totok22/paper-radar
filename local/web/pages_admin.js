@@ -974,12 +974,12 @@ function renderScheduleEditor(draft, markDirty, ctx) {
 const FEISHU_DOC_URL = 'https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN';
 const FEISHU_GUIDE_IMAGES = [
   {
-    src: 'https://sf3-cn.feishucdn.com/obj/open-platform-opendoc/6370938ba204435cf190a93a53bd4d83_GKfn5wQXke.png?height=1478&lazyload=true&maxWidth=600&width=2284',
+    src: './feishu-guide-1.png',
     alt: '飞书群设置 → 群机器人 → 添加自定义机器人示意图',
     caption: '步骤 2：在飞书群设置中添加「自定义机器人」',
   },
   {
-    src: 'https://sf3-cn.feishucdn.com/obj/open-platform-opendoc/f18a644caf39b0ba7ad58a88758a6183_rkhZ9XrUTB.png?height=1130&lazyload=true&maxWidth=600&width=1648',
+    src: './feishu-guide-2.png',
     alt: '复制 Webhook 地址并开启签名校验复制签名密钥示意图',
     caption: '步骤 3–4：复制 Webhook 地址，并开启「签名校验」复制签名密钥',
   },
@@ -1049,11 +1049,11 @@ function renderSecretsEditor(ctx) {
     const inGh = ghSecrets ? ghSecrets.has(key) : null;
     const statusBadge = isSecret
       ? (info.configured
-          ? el('span', { class: 'badge badge-ok' }, `已配置 ${info.preview || ''}`)
-          : el('span', { class: 'badge' }, '未配置'))
+          ? el('span', { class: 'badge badge-ok' }, `本机已配置 ${info.preview || ''}`)
+          : el('span', { class: 'badge' }, inGh ? '本机未填' : '未配置'))
       : null;
     const ghBadge = inGh === true
-      ? el('span', { class: 'badge badge-accent', title: '已在 GitHub Actions Secrets 中配置' }, '云端已有')
+      ? el('span', { class: 'badge badge-accent', title: '已在 GitHub Actions Secrets 中配置（GitHub 安全策略不允许反读明文）' }, '云端已配置')
       : null;
 
     let control;
@@ -1107,13 +1107,35 @@ function renderSecretsEditor(ctx) {
     class: `badge ${ok ? 'badge-ok' : (warn ? 'badge-warn' : '')}`,
   }, ok ? yesText : noText);
 
+  const ghHasFeishu = Boolean(ghSecrets && ghSecrets.has('FEISHU_WEBHOOK'));
+  const ghHasFeishuSecret = Boolean(ghSecrets && ghSecrets.has('FEISHU_SECRET'));
+  const ghHasLlm = Boolean(ghSecrets && ghSecrets.has('LLM_API_KEY'));
+
+  const feishuStatusBadge = () => {
+    if (ready.feishu_webhook && ghHasFeishu) return el('span', { class: 'badge badge-ok' }, '本机 + 云端均已配置');
+    if (ready.feishu_webhook) {
+      return el('span', { class: 'badge badge-ok' }, ready.feishu_secret ? '本机已配（含签名）' : '本机已配（建议加签名）');
+    }
+    if (ghHasFeishu) {
+      return el('span', { class: 'badge badge-ok' }, ghHasFeishuSecret ? '云端已配置（含签名，本机未填）' : '云端已配置（本机未填）');
+    }
+    return el('span', { class: 'badge badge-warn' }, '未配置（下方填写）');
+  };
+
+  const llmStatusBadge = () => {
+    if (ready.llm_api_key && ghHasLlm) return el('span', { class: 'badge badge-ok' }, '本机 + 云端均已配置');
+    if (ready.llm_api_key) return el('span', { class: 'badge badge-ok' }, '本机已配置');
+    if (ghHasLlm) return el('span', { class: 'badge badge-ok' }, '云端已配置（本机未填）');
+    return el('span', { class: 'badge' }, '未配置（将用启发式打分）');
+  };
+
   // 1. 环境与上手检查
   const readinessPanel = el('section', { class: 'panel' },
     el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
       el('div', null,
         el('h2', { class: 'panel-title' }, '环境与前置检查'),
         el('p', { class: 'panel-desc' },
-          `当前系统：${ready.os || '未知'} · Python ${ready.python || '未知'} · 密钥仅存于本机 .env（已忽略，绝不提交到 Git）`),
+          `当前系统：${ready.os || '未知'} · Python ${ready.python || '未知'} · 本机密钥仅存于 .env（已忽略，绝不提交到 Git）`),
       ),
     ),
     el('div', { class: 'readiness-grid' },
@@ -1123,11 +1145,11 @@ function renderSecretsEditor(ctx) {
       ),
       el('div', { class: 'readiness-item' },
         el('strong', null, '飞书推送机器人'),
-        readyBadge(ready.feishu_webhook, ready.feishu_secret ? '已配 Webhook + 签名' : '已配 Webhook（建议加签名）', '未配置（下方填写）', true),
+        feishuStatusBadge(),
       ),
       el('div', { class: 'readiness-item' },
         el('strong', null, 'LLM 精审与中文摘要'),
-        readyBadge(ready.llm_api_key, '已配置', '未配置（将用启发式打分）'),
+        llmStatusBadge(),
       ),
       el('div', { class: 'readiness-item' },
         el('strong', null, 'GitHub CLI (gh)'),
@@ -1135,7 +1157,9 @@ function renderSecretsEditor(ctx) {
       ),
     ),
     el('p', { class: 'ops-hint', style: { margin: '10px 0 0' } },
-      '支持三种用法：① 纯本地运行（填完下方飞书和 LLM 密钥即可直接在「运行与同步」本地推送或开启本机定时）；② 纯云端运行（Fork 后只需在 GitHub 网页配 Secrets 和 config.yaml）；③ 本地 + 云端协同（下方可一键同步密钥到 GitHub Actions）。'),
+      ghHasFeishu || ghHasLlm
+        ? '说明：你的飞书与 LLM 密钥已在 GitHub Actions 云端配置好（GitHub 出于安全限制不允许反读明文，所以本机输入框留空）。如果平时只靠云端定时推送，无需在本机重复填写；仅当你需要在本机点击「本地运行」或「测试飞书」时才需要填入本机 .env。'
+        : '支持三种用法：① 纯本地运行（填完下方飞书和 LLM 密钥即可直接在「运行与同步」本地推送或开启本机定时）；② 纯云端运行（Fork 后只需在 GitHub 网页配 Secrets 和 config.yaml）；③ 本地 + 云端协同（下方可一键同步密钥到 GitHub Actions）。'),
   );
 
   // 2. 飞书推送配置 + 图文教程
@@ -1187,7 +1211,7 @@ function renderSecretsEditor(ctx) {
         },
       }, state.feishuTesting ? '发送测试中…' : '发送测试消息到飞书'),
     ),
-    el('details', { class: 'tutorial-box', open: !ready.feishu_webhook },
+    el('details', { class: 'tutorial-box', open: !ready.feishu_webhook && !ghHasFeishu },
       el('summary', null, '图文教程：如何获取飞书 FEISHU_WEBHOOK 和 FEISHU_SECRET'),
       el('ol', { class: 'tutorial-steps' },
         el('li', null, '创建一个飞书群聊（也可以拉一个仅自己或课题组的群）。'),

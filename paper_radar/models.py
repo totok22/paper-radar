@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -8,7 +9,7 @@ _ARXIV_VER = re.compile(r"v\d+$", re.I)
 
 
 def norm_title(t: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+    return re.sub(r"[^a-z0-9\u3400-\u9fff]+", " ", unicodedata.normalize("NFKC", t or "").casefold()).strip()
 
 
 def norm_arxiv(aid: str | None) -> str | None:
@@ -17,7 +18,8 @@ def norm_arxiv(aid: str | None) -> str | None:
     s = aid.strip()
     s = re.sub(r"^https?://arxiv\.org/(abs|pdf)/", "", s, flags=re.I)
     s = re.sub(r"^arxiv:", "", s, flags=re.I)
-    s = s.split("?")[0].strip().strip("/")
+    s = re.split(r"[?#]", s, maxsplit=1)[0].strip().strip("/")
+    s = re.sub(r"\.pdf$", "", s, flags=re.I)
     s = _ARXIV_VER.sub("", s)
     return s or None
 
@@ -30,6 +32,12 @@ def norm_doi(doi: str | None) -> str | None:
     d = re.sub(r"^doi:", "", d, flags=re.I)
     d = d.split("?")[0].strip()
     return d.lower() or None
+
+
+def norm_openalex(value: str | None) -> str | None:
+    match = re.fullmatch(r"(?:https?://(?:api\.)?openalex\.org/(?:works/)?|openalex:)?(W[0-9]+)",
+                         (value or "").strip(), re.I)
+    return match[1].upper() if match else None
 
 
 def sanitize_text(text: str | None) -> str:
@@ -67,6 +75,8 @@ class Paper:
     code_url: Optional[str] = None
     affiliations: list[str] = field(default_factory=list)
     citation_count: Optional[int] = None
+    openalex_id: Optional[str] = None
+    abstract_source: str = ""
     # ranking fields
     emb_scores: dict[str, float] = field(default_factory=dict)
     best_topic: str = ""
@@ -78,6 +88,7 @@ class Paper:
     def __post_init__(self) -> None:
         self.arxiv_id = norm_arxiv(self.arxiv_id)
         self.doi = norm_doi(self.doi)
+        self.openalex_id = norm_openalex(self.openalex_id)
         self.abstract = sanitize_text(self.abstract)
         if not self.arxiv_id:
             self.arxiv_id = arxiv_from_doi(self.doi)

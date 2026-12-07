@@ -90,7 +90,7 @@ def looks_like_pdf(url: str | None) -> bool:
         return False
     if _DOI_PAGE.search(u):
         return False
-    return bool(_PDFISH.search(u))
+    return bool(_PDFISH.search(u)) or is_trusted_pdf_url(u)
 
 
 def _clean_pdf(url: str | None) -> str | None:
@@ -323,12 +323,35 @@ def hal_pdf_url(doc: dict) -> str | None:
     return None
 
 
+# A HAL deposit id: hal-01844919, halshs-03761153, tel-03281121, dumas-01522008, inria-00070123v2 ...
+_HAL_FILE_PATH = re.compile(r"^/[a-z][a-z0-9_]*-\d+(?:v\d+)?/(?:document|file/.+\.pdf)/?$", re.I)
+
+
+def _is_hal_host(host: str) -> bool:
+    """HAL main site, its collection portals and the French institutional portals.
+
+    Measured on HAL's own API: about one file URL in six sits on a portal that is
+    not ``*.hal.science`` (dumas.ccsd.cnrs.fr, hal.inrae.fr, hal.univ-lorraine.fr,
+    hal.sorbonne-universite.fr), and every one of them serves the same JS wall.
+    """
+    if host == "hal.science" or host.endswith((".hal.science", ".ccsd.cnrs.fr", ".archives-ouvertes.fr")):
+        return True
+    return host.startswith("hal.") and host.endswith(".fr")
+
+
 def is_trusted_pdf_url(url: str) -> bool:
-    """HAL file URLs are real PDFs behind a proof-of-work wall a bot cannot clear."""
-    host = (urlparse(url).hostname or "").lower()
-    if not (host == "hal.science" or host.endswith(".hal.science")):
+    """HAL file URLs are real PDFs behind a proof-of-work wall a bot cannot clear.
+
+    Both the host family and the shape of the *path* must match; the query string
+    is ignored so a HAL search page cannot pass by carrying ``/document`` in it.
+    """
+    try:
+        parts = urlparse(url or "")
+    except ValueError:
         return False
-    return bool(re.search(r"(/document|/file/[^?#]+\.pdf)(?:$|[?#])", url, re.I))
+    if parts.scheme not in ("http", "https"):
+        return False
+    return _is_hal_host((parts.hostname or "").lower()) and bool(_HAL_FILE_PATH.match(parts.path))
 
 
 def same_work(doi: str, title: str, paper: Paper) -> bool:
@@ -521,6 +544,16 @@ def annotate_local(p: Paper) -> None:
             p.code_url = m.group(0).rstrip(").,;]}>\"'")
 
 
+def ieee_stamp_pdf(url: str) -> str | None:
+    parsed = urlparse(url or "")
+    if parsed.hostname not in {"ieeexplore.ieee.org", "xplorestaging.ieee.org"}:
+        return None
+    match = re.search(r"(?:[?&]arnumber=|/document/)([0-9]+)", url)
+    if not match:
+        return None
+    return f"https://ieeexplore.ieee.org/stampPDF/getPDF.jsp?tp=&arnumber={match[1]}&ref="
+
+
 def _remember_publisher(p: Paper, url: str) -> None:
     got = publisher_url_from(url)
     if got and not p.signals.get("publisher_url"):
@@ -675,7 +708,7 @@ class _Resolver:
                 "GET", "https://api.archives-ouvertes.fr/search/",
                 params={
                     "q": f'doiId_s:"{norm_doi(p.doi)}"',
-                    "fl": "title_s,fileMain_s,uri_s,openAccess_bool",
+                    "fl": "title_s,doiId_s,fileMain_s,uri_s,openAccess_bool",
                     "wt": "json",
                     "rows": 3,
                 },
@@ -695,7 +728,12 @@ class _Resolver:
             if not isinstance(doc, dict):
                 continue
             title = (doc.get("title_s") or [""])[0] if isinstance(doc.get("title_s"), list) else doc.get("title_s")
-            if not same_work(p.doi, str(title or ""), p):
+            # Compare the DOI HAL returned, not p.doi with itself. Fall back to the
+            # query DOI only when HAL did not send one.
+            hal_doi = doc.get("doiId_s")
+            if isinstance(hal_doi, list):
+                hal_doi = hal_doi[0] if hal_doi else ""
+            if not same_work(str(hal_doi or p.doi), str(title or ""), p):
                 continue
             url = hal_pdf_url(doc)
             if url and re.search(r"(\.pdf($|\?)|/document($|\?))", url, re.I):
@@ -847,6 +885,15 @@ class _Resolver:
         if got:
             p.signals["publisher_url"] = got
 
+    def _ieee_publisher(self, p: Paper) -> bool:
+        if not (p.doi or "").startswith("10.1109/"):
+            return False
+        self._crossref_publisher(p)
+        stamp = ieee_stamp_pdf(p.signals.get("publisher_url") or "")
+        if not stamp or stamp == ieee_stamp_pdf(p.url):
+            return False
+        return self._accept(p, stamp, "ieee", "published")
+
     def _access(self, p: Paper) -> None:
         if p.pdf_url or not p.doi:
             p.signals.pop("access", None)
@@ -892,6 +939,12 @@ class _Resolver:
             if paper.pdf_url:
                 pending.append((paper.pdf_url, paper.signals.get("pdf_version") or ""))
                 paper.pdf_url = None
+            for candidate in (paper.url, paper.signals.get("publisher_url"), *(url for url, _ in pending)):
+                if stamp := ieee_stamp_pdf(candidate):
+                    pair = (stamp, "published")
+                    if pair not in pending:
+                        pending.insert(0, pair)
+                    break
             cached = self._read_cache(paper)
             if isinstance(cached, dict) and cached.get("url"):
                 _set_pdf(paper, cached["url"], cached.get("source") or "cache", cached.get("version") or "")
@@ -900,7 +953,7 @@ class _Resolver:
                 self.filled += 1
                 paper.signals.pop("access", None)
                 continue
-            if isinstance(cached, dict) and not cached.get("url"):
+            if isinstance(cached, dict) and not cached.get("url") and not pending:
                 if cached.get("publisher_url"):
                     paper.signals.setdefault("publisher_url", cached["publisher_url"])
                 self._access(paper)
@@ -917,6 +970,7 @@ class _Resolver:
                 or self._openaire(paper)
                 or self._arxiv_title(paper)
                 or self._deepseek(paper)
+                or self._ieee_publisher(paper)
             )
             if found:
                 self.filled += 1

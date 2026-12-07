@@ -91,6 +91,7 @@ class ArxivSource(Source):
                     continue
                 aid = re.sub(r"v\d+$", "", e.id.rsplit("/abs/", 1)[-1])
                 out.append(Paper(
+                    abstract_source="arxiv",
                     title=" ".join(e.title.split()),
                     abstract=" ".join(e.summary.split()),
                     authors=[a.name for a in e.get("authors", [])],
@@ -133,6 +134,7 @@ def parse_listing(text: str, cat: str) -> list[Paper]:
         sm = re.search(r"<p class='mathjax'>(.*?)</p>", dd, re.S)
         aid = idm.group(1)
         out.append(Paper(
+            abstract_source="arxiv",
             title=_clean(tm.group(1)).replace("Title:", "", 1).strip(),
             abstract=_clean(sm.group(1)) if sm else "",
             authors=[_clean(a) for a in re.findall(r">([^<]+)</a>", am.group(1))] if am else [],

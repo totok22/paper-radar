@@ -7,9 +7,9 @@
 
 > Daily autonomous-driving paper radar (motion planning / control / scenario generation): multi-source recall → embedding prefilter → LLM review → Feishu push.
 
-每天从 **arXiv / OpenAlex / 目标期刊 / Semantic Scholar 推荐 / DeepSeek 网页搜索** 召回新论文，去重后按课题组子方向做嵌入预筛（**每个子方向单独打分，取最大**），只把道路车辆相关的 Top-K 交给 LLM 精审，再叠加刊会、代码、机构、Hugging Face、OpenReview 等质量信号，用 MMR 去冗余并留一个探索位，按「运动规划 / 运动控制 / 场景生成」推到飞书。
+每天从 **arXiv / OpenAlex / 目标期刊 / Semantic Scholar 推荐 / DeepSeek 网页搜索** 召回新论文，去重后按课题组子方向做嵌入预筛（**每个子方向单独打分，取最大**），用 `domain` 配置筛选结构化道路和越野地面车辆，把 Top-K 交给 LLM 精审，叠加刊会、代码、机构、Hugging Face、OpenReview 等质量信号，用 MMR 去冗余并留一个探索位，按「运动规划 / 运动控制 / 场景生成」推到飞书。
 
-不依赖 Zotero。兴趣写在 `config.yaml`。以后要接 Zotero，打开配置即可，不必改流水线。
+云端定时推送到飞书。本机控制台提供阅读、PDF 下载、Zotero 去重、引用追踪和配置编辑。
 
 ```
 sources/    arxiv · openalex · journals(ISSN) · semantic_scholar · deepseek_search · rss
@@ -23,11 +23,15 @@ push/       飞书卡片（含 PDF 按钮）· 可选自建应用发送 PDF 文�
 ## 本地运行
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-python -m paper_radar validate
-python -m paper_radar run --dry-run    # 生成 reports/日期.md .html 和飞书卡片 JSON，不推送、不上传文件
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-local.txt
+python -m paper_radar ui
 ```
+
+打开 [本机控制台](http://127.0.0.1:8765)。macOS 登录自启、Zotero 映射和校园网下载见 [本机操作说明](docs/LOCAL_CONSOLE.md)。
+
+预演使用 `python -m paper_radar run --dry-run`。预演生成 Markdown、HTML 和飞书卡片 JSON。
 
 没有 `LLM_API_KEY` 时用嵌入 + 质量信号做启发式评分，卡片里会标明「启发式」，TL;DR 不是模型写的中文。配上 key 之后才有中文 TL;DR 和推荐理由。
 
@@ -60,9 +64,9 @@ python -m paper_radar run                        # 真正推送，需要 FEISHU_
 | `EMBED_API_KEY` / `EMBED_BASE_URL` / `EMBED_MODEL` | 可选 | 不填则用 TF-IDF |
 | `FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_RECEIVE_ID` / `FEISHU_RECEIVE_ID_TYPE` | 可选 | 四个都有才会把 PDF 文件发到飞书；缺任何一个只发卡片 |
 
-Settings → Actions → General → Workflow permissions 选 **Read and write**（把 `data/state.sqlite` 和 `reports/` 提交回去）。
+在仓库 Settings → Actions → General 中给工作流启用写入权限。云端提交文本状态和报告。并发推送按论文键与事件时间合并，遇到同一配置字段冲突会保留错误信息。
 
-手动验证：Actions → paper-radar daily → Run workflow，`dry_run` 填 **true**。这一步只写报告和卡片 JSON，**不会**调用飞书 webhook，也**不会**上传 PDF。日志里的 `stats` 应包含 `per_source`、`selected`、`with_pdf`、`s2_requests`。确认报告没问题后，再用 `dry_run=false` 正式推送。dry-run 的报告和卡片 JSON 作为 Actions artifact 上传（保留 14 天），**不会**提交 `data/state.sqlite`，所以不会把论文记成已推送。
+在 Actions → paper-radar daily 中以 `dry_run=true` 预演。报告和卡片 JSON 保存在 Actions artifact 中，保留 14 天。运行统计包括 `per_source`、`selected` 和 `with_pdf`。
 
 `workflow_dispatch` 的 `days` 会放宽全局 `lookback_days`；S2 / journals / DeepSeek 的自有窗口取「全局窗口」和「各自下限」的较大值，所以 `--days 30` 回补时它们也会跟着放宽到 30 天。
 
@@ -71,7 +75,7 @@ Settings → Actions → General → Workflow permissions 选 **Read and write**
 每个大方向一张卡片（太长会拆成多张，单条控制在约 18KB，低于自定义机器人 20KB 限制）。每篇有：
 
 - 分数徽章、子方向、中文 TL;DR、为什么推荐
-- **PDF 按钮**：只对最终入选的论文解析，顺序是 arXiv → S2 `externalIds.ArXiv` / `openAccessPdf` → OpenAlex 全部 location → Unpaywall 全部 `oa_locations` → HAL → CORE → OpenAIRE → arXiv 标题检索 → DeepSeek（仅当仍没有 PDF）。非 arXiv 链接要做一次 `Range: bytes=0-1023`，正文以 `%PDF` 开头才保留；HAL 的 deposit 文件在 JS 验证墙后面，按 `fileMain_s` / `files_s` 直接接受，由浏览器完成验证。按钮写成 `PDF (arXiv preprint)` 或 `PDF (accepted)` / `PDF (published)`。没有开放获取 PDF 的期刊论文不编造文件链接，改给 DOI，并在 `institution.enabled` 时加北京理工大学 WebVPN 和 CARSI（IEEE / ScienceDirect PII）
+- **PDF 按钮**：只对最终入选的论文解析，顺序是 arXiv → S2 `externalIds.ArXiv` / `openAccessPdf` → OpenAlex 全部 location → Unpaywall 全部 `oa_locations` → HAL → CORE → OpenAIRE → arXiv 标题检索 → DeepSeek（仅当仍没有 PDF）。非 arXiv 链接要做一次 `Range: bytes=0-1023`，正文以 `%PDF` 开头才保留；HAL 的 deposit 文件在 JS 验证墙后面，机器人读到的是 HTML，所以不做字节检查，改为只认地址形状：主机是 `hal.science`、`*.hal.science`、`*.ccsd.cnrs.fr`、`*.archives-ouvertes.fr` 或 `hal.*.fr` 机构门户，且路径是 `/<hal-id>/document` 或 `/<hal-id>/file/*.pdf`（只看路径，不看查询串）。不管链接来自 HAL、CORE 还是 OpenAlex，规则相同，验证交给浏览器。按钮写成 `PDF (arXiv preprint)` 或 `PDF (accepted)` / `PDF (published)`。没有开放获取 PDF 的期刊论文不编造文件链接，改给 DOI，并在 `institution.enabled` 时加北京理工大学 WebVPN 和 CARSI（IEEE / ScienceDirect PII）
 - arXiv、DOI、代码按钮（摘要或备注里出现 `github.com/owner/repo` 时）
 
 ### 自定义机器人（卡片）
@@ -105,10 +109,10 @@ Settings → Actions → General → Workflow permissions 选 **Read and write**
 ## 打分（每天大约十几次 S2 请求）
 
 1. **召回**：arXiv 全量小类 + 大类关键词；OpenAlex 按子方向检索；ISSN 期刊；S2 用正/负种子做推荐；DeepSeek 网页搜索（见下）。某个源失败只记日志，其他源继续。
-2. **去重**：arXiv id（去掉版本号）、DOI（含 `10.48550/arXiv.…`）、规范化标题、标题模糊匹配。同一篇在多个源出现时合并摘要、PDF 和代码链接。
-3. **道路车辆过滤**：标题和摘要里要能看出是道路上的车（driving / vehicle / traffic / lane / nuPlan / CARLA / Waymo，以及控制论文里常见的 path tracking、tire、steering、yaw-rate、chassis、lane keeping、ACC、electric vehicle）。仓储机器人、机械臂、足式、无人机、没有写明可迁移到驾驶的多机器人，会在预筛前丢掉，也不会拿来填某个方向的空位。这些控制用语只在确认不是机械臂/仓储之后才算数，所以「带 tire 的夹爪」进不来。`min_keep` 只在剩下的车辆论文里保底。
+2. **去重**：arXiv ID、DOI、OpenAlex ID 和规范化标题。标题保留中文，并对全角字符做兼容归一化。同一篇在多个源出现时合并摘要、PDF 和代码链接。
+3. **领域过滤**：`domain` 定义研究对象、排除词和方向规则。越野地面车辆可与四足机器人做实验对比。排序只用领域内候选填补方向配额。
 4. **子方向画像**：描述文本，加上最多几条正种子摘要（缓存过的不再请求）。分数是「画像相似度」和「最接近的种子」的加权，再减去负例（每个子方向都带一段机械臂/仓储/足式负例），然后**取各子方向的最大值**。路径跟踪、MPC、控制器、状态估计、动力学辨识、参数整定，如果和运动控制只差 `0.12` 以内，就归到运动控制。标题是轨迹规划或运动预测的论文不占这个名额，当天没有合格控制论文就留空。低于 `ranking.min_emb` 的丢掉，但至少保留 `min_keep` 篇领域内论文。另外每个方向按 `direction_keep`（默认 6）用更低的 `direction_min_emb`（默认 0.22）补进 LLM 池，只替换已经超额的方向。
-5. **精审**：只评 Top-K。LLM 按批（默认 4 篇）返回 JSON；坏 JSON 会重试，再退回单篇。模型默认 `deepseek-flash`。提示词要求：对象不是道路车辆时相关度给 1–3。相关度低于 `min_relevance`（默认 5）的丢掉。
+5. **精审**：只评 Top-K。LLM 按批（默认 4 篇）返回 JSON；坏 JSON 会重试，再退回单篇。模型默认 `deepseek-flash`。相关度范围由 `domain.scope_prompt` 给出，分数限定为 1～10。相关度低于 `min_relevance`（默认 5）的丢掉。
 6. **质量信号**：arXiv comments 里的录用信息、基准/真车关键词、代码链接、OpenAlex 机构、S2 h-index（同一次 `paper/batch` 也取 `externalIds` 和 `openAccessPdf`，缺 h-index 才 `author/batch`）、引用数、HF 日榜、OpenReview 公开评分（失败则跳过）。PDF 解析放在选出最终名单之后，见上面的按钮说明。
 7. **多样性**：MMR，外加 `exploration_slots`（默认 1）留给还没出现的子方向。最终名单里每个有候选的方向至少 `per_direction_min`（默认 1）篇，运动控制单独至少 `direction_mins.运动控制`（默认 2）篇：从已经超额的方向里换，不增加总篇数。某个方向当天没有领域内候选就留空。空位不会用机械臂或仓储论文去填。
 
@@ -116,7 +120,7 @@ Settings → Actions → General → Workflow permissions 选 **Read and write**
 
 `sources.deepseek_search` 调用 `POST https://api.deepseek.com/v1/tools/search`，鉴权是 `Bearer LLM_API_KEY`（和审稿用同一把密钥，没有单独的 secret）。每个子方向每天大约 3 条查询：`site:arxiv.org`、`site:ieeexplore.ieee.org OR site:sciencedirect.com`，以及一条 OpenReview / arXiv 的英文变体，都带 `after:`（默认今天往前 7 天）和最多 50 条结果。四个运动控制子方向各多一条专用查询（场景自适应调参、VLM 到 MPC 权重、轮胎/动力学辨识、学习型 MPC 与路径跟踪），同样限制在 arXiv 或 IEEE 上。`rerank_score` 低于 `min_rerank_score`（默认 1.0；官方把 ≥1.5 视为高质量）的丢掉。
 
-只保留 `allow_domains` 里的学术站点（含 Vehicle System Dynamics 的 `tandfonline.com`）。CSDN、GitHub、博客和个人主页不在表里，直接丢掉。arXiv 链接会认 `/abs`、`/pdf`、`/html`、版本号和 `#fragment`，然后用 arXiv API 把摘要补全。期刊链接能从 URL 抽出 DOI 就用 DOI；否则按标题问 OpenAlex，不放心再问 Crossref。已经有 DOI 但缺作者或发表日期的，再按 DOI 问一次 OpenAlex，没有再问 Crossref（`biblio_lookups`，默认 24，不计入 DeepSeek 搜索费用）。只补空字段，不覆盖已经有的摘要。返回字段里的 `date` 可能是抓取时间，不当作发表日期。
+只保留 `allow_domains` 里的学术站点（含 Vehicle System Dynamics 的 `tandfonline.com`）。CSDN、GitHub、博客和个人主页不在表里，直接丢掉。arXiv 链接会认 `/abs`、`/pdf`、`/html`、版本号和 `#fragment`，然后用 arXiv API 把摘要补全。期刊链接能从 URL 抽出 DOI 就用 DOI；否则按标题问 OpenAlex，不放心再问 Crossref。已经有 DOI 但缺作者或发表日期的，再按 DOI 问一次 OpenAlex，没有再问 Crossref（`biblio_lookups`，默认 24，不计入 DeepSeek 搜索费用）。学术库摘要优先于网页摘要。返回字段里的 `date` 可能是抓取时间，不当作发表日期。
 
 搜索按次计费（约 $0.75 / 1000 次成功请求），不按返回条数。`max_requests` 默认 48（11 个子方向 × 3 ≈ 33，加上 4 条控制专用查询）。没配 `LLM_API_KEY`、单条查询失败、或额度用完，都只记日志，不影响其他源。
 
@@ -149,22 +153,11 @@ python -m pytest -q
 
 单测不访问外网（LLM、嵌入、HTTP、飞书、S2 都是假的）。CI 在 `.github/workflows/ci.yml`。
 
-## 以后接 Zotero
+## Zotero 和专题调研
 
-1. `pip install pyzotero`。
-2. 在 [zotero.org/settings/keys](https://www.zotero.org/settings/keys) 拿 user id 和只读 key，存成 `ZOTERO_ID`、`ZOTERO_KEY`，并加到 workflow 的 env。
-3. `config.yaml`：
+控制台读取本机 Zotero，并生成云端可读的脱敏清单。集合映射后的公开论文标识可补充各方向的正种子。
 
-```yaml
-zotero:
-  enabled: true
-  library_type: user
-  collection_map:
-    "规划-LLM基元": plan_llm_primitive
-    "场景-扩散": scen_diffusion
-```
-
-分类里的论文会成为对应子方向的正种子。别的来源实现 `InterestSource.contribute(topics)`，在 `interests/base.py` 的 `build_topics` 里注册即可。
+仓库自带 [Paper Radar Skill](skills/paper-radar/SKILL.md)，可以查询引用和版本、生成排除表、批量下载以及导出参考文献。
 
 ## 调配置
 

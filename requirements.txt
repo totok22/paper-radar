@@ -8,3 +8,7 @@ cryptography>=50.0.2
 # markdown            # nicer HTML report
 # pyzotero            # Zotero interest source
 # sentence-transformers  # local embeddings
+pathspec>=0.12
+croniter>=6
+ruamel.yaml>=0.18
+tzdata; platform_system == "Windows"

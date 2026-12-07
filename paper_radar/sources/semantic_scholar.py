@@ -22,6 +22,7 @@ def s2_to_paper(d: dict, src: str = "semantic_scholar") -> Paper:
         pdf = None
     cites = d.get("citationCount")
     return Paper(
+        abstract_source="s2",
         title=d.get("title") or "",
         abstract=d.get("abstract") or "",
         authors=[a.get("name", "") for a in (d.get("authors") or [])[:20]],

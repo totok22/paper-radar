@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from concurrent.futures import ThreadPoolExecutor
 
+from ..domain import domain_options
 from ..http import request
 from ..util import openai_url
 
@@ -19,13 +21,8 @@ log = logging.getLogger("paper_radar")
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.I)
 
-_SCOPE = """领域只限道路上的自动驾驶 / 道路车辆：运动规划、车辆控制与 MPC、驾驶场景生成、面向驾驶的 VLM/LLM。
-仓储机器人、机械臂、抓取、足式/人形、无人机、通用多机器人，如果摘要没有明确写可迁移到道路车辆（autonomous driving、on-road、ego vehicle、lane、nuPlan/CARLA/Waymo 等），relevance 必须给 1-3。
-只是方法名字像（MPC、planning、control、trajectory、DMP）而对象不是道路车辆，同样给 1-3。
-relevance 达到 5 及以上，必须是道路车辆或明确的车辆迁移。"""
-
-SINGLE = """你是自动驾驶方向（运动规划 / 运动控制 / 场景生成）的审稿人，正在帮一名大四学生筛每日论文。
-""" + _SCOPE + """
+SINGLE = """你负责按以下范围筛选研究文献。
+{scope}
 兴趣子方向：
 {topics}
 
@@ -39,14 +36,14 @@ SINGLE = """你是自动驾驶方向（运动规划 / 运动控制 / 场景生�
 {{"topic": "<最相关的子方向 id，必须来自上面的列表>",
   "relevance": <1-10 整数，与该子方向的相关度>,
   "novelty": <1-10 整数>,
-  "rigor": <1-10 整数，真车/闭环仿真/nuPlan/Waymo/CARLA 等基准、对比与消融>,
+  "rigor": <1-10 整数，实验与验证的严谨度>,
   "beginner": <1-10 整数，对入门者的可读性>,
   "tldr": "<一句中文 TL;DR，不超过 60 字>",
   "reason": "<一句中文，为什么推荐或不推荐，不超过 80 字>"}}
-和所有子方向都无关，或对象不是道路车辆时，relevance 给 1-3。"""
+与所有子方向无关时，relevance 给 1-3。"""
 
-BATCH = """你是自动驾驶方向（运动规划 / 运动控制 / 场景生成）的审稿人，正在帮一名大四学生筛每日论文。
-""" + _SCOPE + """
+BATCH = """你负责按以下范围筛选研究文献。
+{scope}
 兴趣子方向：
 {topics}
 
@@ -60,7 +57,7 @@ BATCH = """你是自动驾驶方向（运动规划 / 运动控制 / 场景生成
     "tldr": "<一句中文 TL;DR，不超过 60 字>",
     "reason": "<一句中文推荐理由，不超过 80 字>"}}
 ]}}
-reviews 必须覆盖每一篇。和所有子方向都无关，或对象不是道路车辆时，relevance 给 1-3。"""
+reviews 必须覆盖每一篇。与所有子方向无关时，relevance 给 1-3。"""
 
 
 def extract_json(txt: str):
@@ -84,12 +81,12 @@ def normalize_review(d: dict, valid_topics: set[str]) -> dict | None:
     if not isinstance(d, dict):
         return None
     try:
+        scores = {field: float(d.get(field, 5)) for field in ("relevance", "novelty", "rigor", "beginner")}
+        if any(not math.isfinite(score) or not 1 <= score <= 10 for score in scores.values()):
+            return None
         out = {
             "topic": str(d.get("topic") or ""),
-            "relevance": max(1.0, min(10.0, float(d.get("relevance", 5)))),
-            "novelty": max(1.0, min(10.0, float(d.get("novelty", 5)))),
-            "rigor": max(1.0, min(10.0, float(d.get("rigor", 5)))),
-            "beginner": max(1.0, min(10.0, float(d.get("beginner", 5)))),
+            **scores,
             "tldr": str(d.get("tldr") or "").strip()[:80],
             "reason": str(d.get("reason") or "").strip()[:120],
         }
@@ -134,8 +131,10 @@ def fill_heuristic_text(papers, topics) -> None:
 
 
 class LLMReviewer:
-    def __init__(self, lcfg: dict, topics: dict):
+    def __init__(self, lcfg: dict, topics: dict, domain=None):
         self.cfg = lcfg or {}
+        opts = domain_options(domain)
+        self.scope = opts["scope_prompt"] if opts["enabled"] else ""
         self.topics = topics
         self.enabled = bool(self.cfg.get("api_key"))
         self.valid = set(topics)
@@ -190,7 +189,7 @@ class LLMReviewer:
 
     def _call_batch(self, papers) -> list[dict | None] | None:
         items = [self._paper_item(i + 1, p, 900) for i, p in enumerate(papers)]
-        msg = BATCH.format(topics=self.topic_txt, items=json.dumps(items, ensure_ascii=False))
+        msg = BATCH.format(scope=self.scope, topics=self.topic_txt, items=json.dumps(items, ensure_ascii=False))
         txt = self._chat(msg, max_tokens=min(700 * len(papers), 3500))
         if not txt:
             return None
@@ -216,7 +215,7 @@ class LLMReviewer:
 
     def _one(self, p) -> dict | None:
         msg = SINGLE.format(
-            topics=self.topic_txt, title=p.title, authors=", ".join(p.authors[:8]),
+            scope=self.scope, topics=self.topic_txt, title=p.title, authors=", ".join(p.authors[:8]),
             comments=(p.comments or p.venue or "无")[:300], abstract=(p.abstract or "")[:1800],
         )
         txt = self._chat(msg, max_tokens=500)

@@ -60,4 +60,43 @@ def validate_config(cfg: dict) -> list[str]:
             raise ConfigError("lookback_days 必须 ≥ 1")
     except (TypeError, ValueError) as e:
         raise ConfigError(f"lookback_days 必须是整数: {e}") from e
+    validate_domain_schedule(cfg)
     return warnings
+
+
+def validate_domain_schedule(cfg: dict) -> None:
+    from croniter import croniter
+
+    domain = cfg.get("domain") or {}
+    schedule = cfg.get("schedule") or {}
+    if not isinstance(domain, dict) or not isinstance(schedule, dict):
+        raise ConfigError("domain 与 schedule 必须为映射")
+    for key in ("strong_in", "weak_in", "exclude"):
+        if key in domain and (not isinstance(domain[key], list) or
+                              any(not isinstance(term, str) or not term.strip() for term in domain[key])):
+            raise ConfigError(f"domain.{key} 必须为非空词条列表")
+    gates = domain.get("direction_gates", {})
+    if not isinstance(gates, dict):
+        raise ConfigError("domain.direction_gates 必须为映射")
+    for index, gate in gates.items():
+        if not isinstance(gate, dict):
+            raise ConfigError(f"方向 {index} 的规则必须为映射")
+        for key in ("require_patterns", "reject_title_patterns"):
+            patterns = gate.get(key, [])
+            if not isinstance(patterns, list):
+                raise ConfigError(f"{index}.{key} 必须为列表")
+            for pattern in patterns:
+                try:
+                    re.compile(pattern)
+                except (TypeError, re.error) as exc:
+                    raise ConfigError(f"{index}.{key} 的正则表达式无效") from exc
+    cron = schedule.get("cron")
+    if cron is not None and (not isinstance(cron, str) or len(cron.split()) != 5 or
+                             not re.fullmatch(r"[0-9A-Za-z*/ ,\-]+", cron) or not croniter.is_valid(cron)):
+        raise ConfigError("schedule.cron 必须为有效的五段 UTC cron 表达式")
+    try:
+        lo, hi = int(schedule.get("min_lookback_days", 3)), int(schedule.get("max_lookback_days", 14))
+    except (ValueError, TypeError) as exc:
+        raise ConfigError("回溯窗口必须使用整数天数") from exc
+    if not 1 <= lo <= hi:
+        raise ConfigError("回溯窗口应满足 1 ≤ 最短天数 ≤ 最长天数")

@@ -89,6 +89,17 @@ def paper_md(i: int, p, topics) -> str:
     ]
     if L.get("reason"):
         lines.append(f"💡 {sanitize_text(L['reason'])[:120]}")
+    for evidence in (p.signals.get("citation_context") or [])[:3]:
+        intents = {"background": "背景", "methodology": "方法", "result": "结果"}
+        hints = [intents.get(i, i) for i in evidence.get("intents", [])]
+        if evidence.get("influential"):
+            hints.append("关键引用")
+        line = "引用了 " + evidence.get("seed", "")
+        if hints:
+            line += "（" + " / ".join(hints) + "）"
+        if contexts := evidence.get("contexts"):
+            line += " · " + sanitize_text(contexts[0])[:180]
+        lines.append(line)
     if not p.pdf_link:
         lines.append("<font color='grey'>暂无开放获取 PDF</font>")
     lines.append(f"<font color='grey'>反馈 `python -m paper_radar feedback like {p.key}`</font>")
@@ -146,9 +157,9 @@ def build_cards(grouped: dict, topics, date_str: str, stats: dict, max_bytes: in
     return cards
 
 
-def send(cards: list[dict], webhook: str, secret: str = "") -> int:
+def send(cards: list[dict], webhook: str, secret: str = "", *, on_sent=None) -> int:
     ok = 0
-    for c in cards:
+    for index, c in enumerate(cards):
         body = dict(c)
         if secret:
             ts = int(time.time())
@@ -162,6 +173,8 @@ def send(cards: list[dict], webhook: str, secret: str = "") -> int:
                 js = {}
         if r is not None and r.status_code == 200 and js.get("code", js.get("StatusCode", 0)) == 0:
             ok += 1
+            if on_sent is not None:
+                on_sent(index)
         else:
             log.error("Feishu push failed: %s", js or (None if r is None else r.text[:200]))
     return ok

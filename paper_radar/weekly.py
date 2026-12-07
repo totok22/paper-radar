@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from collections import OrderedDict
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -43,7 +43,7 @@ def render_md(grouped, date_str: str, days: int) -> str:
     return "\n".join(lines)
 
 
-def build_card(grouped, date_str: str, days: int) -> dict | None:
+def build_card(grouped, date_str: str, days: int, versions=None) -> dict | None:
     blocks = []
     total = 0
     for direction, rows in grouped.items():
@@ -56,7 +56,12 @@ def build_card(grouped, date_str: str, days: int) -> dict | None:
         if len(rows) > 8:
             bits.append(f"- …另有 {len(rows) - 8} 篇，见周报文件")
         blocks.append("\n".join(bits))
-    if total == 0:
+    if versions:
+        blocks.append("**预印本正式发表**\n" + "\n".join(
+            f"- [{v.get('title') or aid}](https://doi.org/{v['doi']}) · {v.get('venue', '')}"
+            for aid, v in versions.items()
+        ))
+    if not blocks:
         return None
     return {"msg_type": "interactive", "card": {
         "config": {"wide_screen_mode": True},
@@ -68,7 +73,7 @@ def build_card(grouped, date_str: str, days: int) -> dict | None:
     }}
 
 
-def maybe_weekly(cfg: dict, store, topics, dry_run: bool) -> dict | None:
+def maybe_weekly(cfg: dict, store, topics, dry_run: bool, version_changes=None) -> dict | None:
     wcfg = cfg.get("weekly") or {}
     weekday = int(wcfg.get("weekday", 0))
     if weekday < 0:
@@ -79,12 +84,23 @@ def maybe_weekly(cfg: dict, store, topics, dry_run: bool) -> dict | None:
     days = int(wcfg.get("days", 7))
     grouped = collect(store, topics, days)
     date_str = shanghai_today()
+    if version_changes is None:
+        from .sources.citations import refresh
+        _, version_changes = refresh(cfg, store, dry_run=dry_run, scan_citations=False)
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    versions = {aid: v for aid, v in (store.versions() | version_changes).items()
+                if v.get("doi") and v.get("checked_at", "") >= cutoff}
     text = render_md(grouped, date_str, days)
+    if versions:
+        text += "\n## 预印本正式发表\n\n" + "\n".join(
+            f"- [{v.get('title') or aid}](https://doi.org/{v['doi']}) · {v.get('venue', '')}"
+            for aid, v in versions.items()
+        ) + "\n"
     outdir = Path(cfg.get("report_dir", "reports"))
     outdir.mkdir(parents=True, exist_ok=True)
     path = outdir / f"weekly-{date_str}.md"
     path.write_text(text, encoding="utf-8")
-    card = build_card(grouped, date_str, days)
+    card = build_card(grouped, date_str, days, versions)
     stats = {"report": str(path), "papers": sum(len(v) for v in grouped.values()), "pushed": 0}
     fs = cfg.get("feishu") or {}
     if card and not dry_run and fs.get("webhook"):

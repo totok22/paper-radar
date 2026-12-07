@@ -12,10 +12,10 @@ Non-vehicle robotics never fill that floor or a direction slot.
 from __future__ import annotations
 
 import logging
-import re
 
 import numpy as np
 
+from ..domain import DEFAULT_DOMAIN, allows_direction, direction_gates, domain_options
 from .embed import Embedder
 
 log = logging.getLogger("paper_radar")
@@ -36,62 +36,27 @@ def calibrate(sim: np.ndarray) -> np.ndarray:
     return sim / scale
 
 
-_CONTROL_SLOT = re.compile(
-    r"(path[- ]tracking|trajectory[- ]tracking|"
-    r"model predictive control|\bmpc\b|"
-    r"\bcontrollers?\b|control law|"
-    r"state estimation|"
-    r"(?:dynamics|parameter|system) identification|"
-    r"parameter (?:tuning|estimation)|"
-    r"lateral control|longitudinal control|"
-    r"learning-based mpc|tracking control)",
-    re.I,
-)
-# Title-level planning / prediction. These do not fill the control slot even
-# when the abstract mentions MPC or a controller in passing.
-_NOT_CONTROL_TITLE = re.compile(
-    r"(trajectory planning|motion planning|path planning|"
-    r"lane[- ]change (?:trajectory|planning)|"
-    r"trajectory prediction|motion prediction|behaviou?r prediction)",
-    re.I,
-)
-
-
 def has_control_content(text: str) -> bool:
-    """True for tracking, MPC, a controller, state estimation, or parameter tuning.
-
-    A title that is trajectory planning or motion prediction does not qualify.
-    The control minimum stays empty instead of borrowing those papers.
-    """
-    if not text or not _CONTROL_SLOT.search(text):
-        return False
-    title = text.split(". ", 1)[0]
-    if _NOT_CONTROL_TITLE.search(title):
-        return False
-    return True
+    return allows_direction(next(iter(DEFAULT_DOMAIN["direction_gates"])), text)
 
 
-def prefer_control_topic(scores_row, directions: list[str], text: str, margin: float = 0.12) -> int:
-    """If a vehicle-control paper is nearly tied, keep it on a control topic.
-
-    Planning profiles also mention trajectories and MPC, so a path-tracking
-    paper can lose the argmax by a hair and then never fill the control slot.
-    Planning and prediction titles are not moved.
-    """
+def prefer_control_topic(scores_row, directions: list[str], text: str, margin: float = 0.12,
+                         *, domain=None, title=None) -> int:
     best = int(np.argmax(scores_row))
-    if not has_control_content(text):
-        return best
-    ctrl = [j for j, d in enumerate(directions) if d == "运动控制"]
-    if not ctrl:
-        return best
-    j = max(ctrl, key=lambda k: float(scores_row[k]))
-    if float(scores_row[j]) >= float(scores_row[best]) - margin:
-        return j
+    eligible = [i for i, direction in enumerate(directions)
+                if allows_direction(direction, text, domain, title=title)]
+    preferred = [i for i in eligible if directions[i] in direction_gates(domain)]
+    if best not in eligible:
+        return max(eligible, key=lambda i: float(scores_row[i]), default=best)
+    if preferred:
+        i = max(preferred, key=lambda i: float(scores_row[i]))
+        if float(scores_row[i]) >= float(scores_row[best]) - margin:
+            return i
     return best
 
 
 def apply_direction_quota(papers, scores: np.ndarray, chosen: list[int], *,
-                          per_direction: int, floor: float, cap: int) -> list[int]:
+                          per_direction: int, floor: float, cap: int, domain=None) -> list[int]:
     """Give each direction a few shortlist seats without admitting off-domain papers.
 
     Global top-k is dominated by planning. Control papers just under that cut
@@ -107,7 +72,7 @@ def apply_direction_quota(papers, scores: np.ndarray, chosen: list[int], *,
         if float(scores[i]) < floor or float(scores[i]) <= -1e8:
             continue
         d = p.signals.get("direction") or ""
-        if d == "运动控制" and not has_control_content(p.text):
+        if not allows_direction(d, p.text, domain, title=p.title):
             continue
         if d:
             pools.setdefault(d, []).append(i)
@@ -115,7 +80,7 @@ def apply_direction_quota(papers, scores: np.ndarray, chosen: list[int], *,
         pool.sort(key=lambda i: -float(scores[i]))
     for d, pool in pools.items():
         have = [i for i in chosen if (papers[i].signals.get("direction") or "") == d
-                and not (d == "运动控制" and not has_control_content(papers[i].text))]
+                and allows_direction(d, papers[i].text, domain, title=papers[i].title)]
         need = per_direction - len(have)
         for i in pool:
             if need <= 0:
@@ -158,7 +123,7 @@ def _seed_texts(topic, limit: int) -> list[str]:
 
 def prefilter(papers, topics, ecfg: dict, top_k: int, store=None,
               min_emb: float = 0.0, min_keep: int = 8,
-              direction_keep: int = 0, direction_min_emb: float = 0.0):
+              direction_keep: int = 0, direction_min_emb: float = 0.0, domain=None):
     """Return (kept papers, their embedding rows)."""
     if not papers:
         prefilter.backend = "none"
@@ -168,13 +133,8 @@ def prefilter(papers, topics, ecfg: dict, top_k: int, store=None,
     emb = Embedder(ecfg, store)
     max_seeds = int(ecfg.get("seeds_per_topic", 6))
     profiles = [t.profile_text for t in tlist]
-    # Every topic pushes away non-vehicle robotics, even when the yaml has no negatives.
-    # Otherwise "MPC" and "planning" in the profiles pull manipulators and warehouse fleets
-    # over min_emb.
-    off_neg = (
-        "robotic manipulator arm grasping gripper warehouse multi-robot "
-        "humanoid quadruped legged locomotion drone UAV surgical robot"
-    )
+    opts = domain_options(domain)
+    off_neg = opts["embedding_negative"] if opts["enabled"] else ""
     negatives = [
         f"{' '.join(t.negative_texts)} {off_neg}".strip() if t.negative_texts else off_neg
         for t in tlist
@@ -207,17 +167,13 @@ def prefilter(papers, topics, ecfg: dict, top_k: int, store=None,
     from .signals import in_domain
     directions = [t.direction for t in tlist]
     for i, p in enumerate(papers):
-        j = prefer_control_topic(z[i], directions, p.text)
-        if directions[j] == "运动控制" and not has_control_content(p.text):
-            others = [k for k, d in enumerate(directions) if d != "运动控制"]
-            if others:
-                j = max(others, key=lambda k: float(z[i, k]))
+        j = prefer_control_topic(z[i], directions, p.text, domain=domain, title=p.title)
         p.emb_scores = {t.id: round(float(sim[i, k]), 4) for k, t in enumerate(tlist)}
         p.best_topic = tlist[j].id
         p.signals["direction"] = tlist[j].direction
         p.signals["prefilter_topic"] = tlist[j].id
         p.emb_score = float(z[i, j])
-        p.signals["off_domain"] = not in_domain(p)
+        p.signals["off_domain"] = not in_domain(p, domain)
     kept_scores = [p.emb_score for p in papers if not p.signals.get("off_domain")]
     if kept_scores:
         lo, hi = float(np.percentile(kept_scores, 5)), float(max(kept_scores))
@@ -232,7 +188,7 @@ def prefilter(papers, topics, ecfg: dict, top_k: int, store=None,
     idx = select_indices(zs, int(top_k), float(min_emb), int(min_keep))
     idx = apply_direction_quota(
         papers, zs, idx, per_direction=int(direction_keep),
-        floor=float(direction_min_emb), cap=max(int(top_k), int(direction_keep)),
+        floor=float(direction_min_emb), cap=max(int(top_k), int(direction_keep)), domain=domain,
     )
     prefilter.backend = emb.backend
     log.info("embedding backend=%s; prefilter %d -> %d (floor %.2f, keep≥%d, off-domain %d)",
@@ -260,6 +216,7 @@ def final_scores(papers, wcfg: dict) -> None:
                 p.final_score *= 0.5
         else:
             p.final_score = 0.55 * e + 0.25 * p.signals.get("rigor", 0) + 0.20 * q
+        p.final_score = max(0.0, min(1.0, p.final_score))
         p.signals["quality"] = round(q, 3)
 
 
@@ -324,7 +281,7 @@ def _cover_directions(papers, chosen: list[int], swaps: int) -> list[int]:
 
 
 def ensure_direction_minimum(papers, chosen: list[int], *, mins: dict | None, default_min: int,
-                             n: int) -> list[int]:
+                             n: int, domain=None) -> list[int]:
     """Swap surplus papers so each direction with candidates keeps its minimum.
 
     Off-domain papers are never used to fill a slot. A direction with no
@@ -337,9 +294,7 @@ def ensure_direction_minimum(papers, chosen: list[int], *, mins: dict | None, de
         paper = papers[i]
         if paper.signals.get("off_domain") or not _direction(paper):
             return False
-        if _direction(paper) == "运动控制" and not has_control_content(paper.text):
-            return False
-        return True
+        return allows_direction(_direction(paper), paper.text, domain, title=paper.title)
 
     def count(d: str) -> int:
         return sum(1 for i in chosen if eligible(i) and _direction(papers[i]) == d)
@@ -375,23 +330,23 @@ def ensure_direction_minimum(papers, chosen: list[int], *, mins: dict | None, de
     return chosen[:n]
 
 
-def lock_control_topics(papers, topics) -> int:
-    """Drop planning/prediction papers that the LLM or the embedder parked on 运动控制."""
+def lock_control_topics(papers, topics, domain=None) -> int:
+    """Reassign papers that fail the gate for their selected direction."""
     moved = 0
     for paper in papers:
         topic = topics.get(paper.best_topic) if isinstance(topics, dict) else None
         direction = getattr(topic, "direction", "") or paper.signals.get("direction")
-        if direction != "运动控制" or has_control_content(paper.text):
+        if allows_direction(direction, paper.text, domain, title=paper.title):
             if topic is not None:
                 paper.signals["direction"] = topic.direction
             continue
         fallback = paper.signals.get("prefilter_topic") or ""
         other = topics.get(fallback) if fallback else None
-        if other is None or getattr(other, "direction", "") == "运动控制":
+        if other is None or not allows_direction(other.direction, paper.text, domain, title=paper.title):
             best_id, best_score = "", -1e9
             for key, score in (paper.emb_scores or {}).items():
                 candidate = topics.get(key)
-                if candidate is None or getattr(candidate, "direction", "") == "运动控制":
+                if candidate is None or not allows_direction(candidate.direction, paper.text, domain, title=paper.title):
                     continue
                 if float(score) > best_score:
                     best_id, best_score = key, float(score)
@@ -407,7 +362,7 @@ def lock_control_topics(papers, topics) -> int:
 
 
 def mmr_select(papers, vecs, n: int, lam: float = 0.7, per_topic_max: int = 4, exploration: int = 0,
-               direction_mins: dict | None = None, per_direction_min: int = 0):
+               direction_mins: dict | None = None, per_direction_min: int = 0, domain=None):
     """MMR under a per-topic cap, then slots so each direction keeps a minimum."""
     if not papers or n <= 0:
         return []
@@ -432,6 +387,6 @@ def mmr_select(papers, vecs, n: int, lam: float = 0.7, per_topic_max: int = 4, e
             chosen.append(i)
     if direction_mins or per_direction_min:
         chosen = ensure_direction_minimum(
-            papers, chosen, mins=direction_mins, default_min=int(per_direction_min), n=n,
+            papers, chosen, mins=direction_mins, default_min=int(per_direction_min), n=n, domain=domain,
         )
     return [papers[i] for i in chosen[:n]]

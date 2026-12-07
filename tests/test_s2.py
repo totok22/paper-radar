@@ -182,6 +182,48 @@ def test_s2_stops_after_two_consecutive_failures(monkeypatch):
     assert len(calls) == 2
 
 
+def test_s2_failure_count_resets_after_a_success(monkeypatch):
+    """Only consecutive failures stop S2; a good topic in between clears the count."""
+    class Topic:
+        def __init__(self, tid):
+            self.id = tid
+            self.positive_ids = [f"ARXIV:{tid}"]
+            self.negative_ids = []
+
+    def run(statuses):
+        calls = []
+
+        class Client:
+            sent = 1
+            max_requests = 300
+
+            def request(self, method, url, **kw):
+                status = statuses[len(calls)]
+                calls.append(status)
+                if status != 200:
+                    return Resp(status, {})
+                return Resp(200, {"recommendedPapers": [{
+                    "title": f"paper {len(calls)}",
+                    "publicationDate": date.today().isoformat(),
+                    "externalIds": {"ArXiv": f"2401.{len(calls):05d}"},
+                }]})
+
+        monkeypatch.setattr("paper_radar.sources.semantic_scholar.get_client", lambda *a, **k: Client())
+        src = S2RecommendSource({"max_failures": 2}, {"lookback_days": 3})
+        got = src.fetch({f"t{i}": Topic(f"t{i}") for i in range(len(statuses))})
+        return calls, got
+
+    # fail, ok, fail, ok, fail: never two in a row, so every topic is tried.
+    calls, got = run([500, 200, 500, 200, 500])
+    assert len(calls) == 5
+    assert len(got) == 2
+
+    # ok, fail, fail: the second consecutive failure stops the run before topic 4.
+    calls, got = run([200, 500, 500, 200, 200])
+    assert len(calls) == 3
+    assert len(got) == 1
+
+
 def test_paper_batch_chunks_and_author_batch(monkeypatch):
     _clock(monkeypatch)
     bodies = []

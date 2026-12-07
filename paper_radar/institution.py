@@ -10,7 +10,8 @@ from __future__ import annotations
 import re
 from urllib.parse import quote, urlsplit, urlunsplit
 
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.decrepit.ciphers.modes import CFB  # moved out of primitives; WebVPN needs it
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
 
 DEFAULT_KEY = "wrdvpnisthebest!"
 DEFAULT_BASE = "https://webvpn.bit.edu.cn"
@@ -27,7 +28,7 @@ def encrypt_host(host: str, key: str = DEFAULT_KEY) -> str:
     raw = key.encode("utf-8")
     if len(raw) != 16:
         raise ValueError("WebVPN key must be 16 bytes")
-    enc = Cipher(algorithms.AES(raw), modes.CFB(raw)).encryptor()
+    enc = Cipher(algorithms.AES(raw), CFB(raw)).encryptor()
     ct = enc.update(host.encode("utf-8")) + enc.finalize()
     return raw.hex() + ct.hex()
 

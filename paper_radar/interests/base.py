@@ -42,13 +42,15 @@ class InterestSource:
 def build_topics(cfg: dict, store=None) -> dict[str, Topic]:
     from .config_source import ConfigInterestSource
     from .feedback_source import FeedbackInterestSource
-    from .zotero_source import ZoteroInterestSource
+    from .zotero_source import ManifestInterestSource, ZoteroInterestSource, load_manifest
 
     topics: dict[str, Topic] = {}
     sources: list[InterestSource] = [ConfigInterestSource(cfg)]
     if store is not None:
         sources.append(FeedbackInterestSource(store))
     zcfg = cfg.get("zotero", {})
+    if manifest := load_manifest(cfg, store):
+        sources.append(ManifestInterestSource(manifest))
     if zcfg.get("enabled"):
         sources.append(ZoteroInterestSource(zcfg))
     for s in sources:

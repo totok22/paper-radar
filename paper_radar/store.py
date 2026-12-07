@@ -2,98 +2,155 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
-from .models import Paper, norm_title
+from .models import Paper, norm_arxiv, norm_doi, norm_title
+from .state import atomic_write, file_lock, format_state, merge_state, read_state
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS pushed (
-  key TEXT PRIMARY KEY, norm_title TEXT, title TEXT, link TEXT, s2_ref TEXT,
-  topic TEXT, score REAL, pushed_at TEXT, payload TEXT,
-  arxiv_id TEXT, doi TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_pushed_title ON pushed(norm_title);
-CREATE TABLE IF NOT EXISTS feedback (
-  key TEXT PRIMARY KEY, label INTEGER, topic TEXT, title TEXT, s2_ref TEXT, created_at TEXT
-);
-CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, v TEXT, created_at TEXT);
-CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, stats TEXT);
-"""
+DEFAULT_STATE_DB = "data/state.sqlite"
+CACHE_SCHEMA = "CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, v TEXT, created_at TEXT)"
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def legacy_tables(db: sqlite3.Connection) -> dict[str, list[dict]]:
+    """Decode an old radar database without importing its API cache."""
+    db.row_factory = sqlite3.Row
+    pushed = []
+    for record in db.execute("SELECT * FROM pushed"):
+        row = dict(record)
+        row["payload"] = json.loads(row["payload"] or "{}")
+        row["norm_title"] = norm_title(row["title"])
+        row["arxiv_id"] = row.get("arxiv_id") or norm_arxiv(row["link"] if "arxiv.org/" in (row["link"] or "") else row["key"] if row["key"].startswith("arxiv:") else None)
+        row["doi"] = row.get("doi") or norm_doi(row["key"] if row["key"].startswith("doi:") else None)
+        pushed.append(row)
+    return {
+        "pushed.jsonl": pushed,
+        "feedback.jsonl": [dict(row) for row in db.execute("SELECT * FROM feedback")],
+        "runs.jsonl": [
+            {"id": f"legacy:{r['id']}:{r['at']}", "at": r["at"], "mode": "ci",
+             "stats": json.loads(r["stats"])}
+            for r in db.execute("SELECT * FROM runs")
+        ],
+    }
+
+
+def read_legacy(path: Path) -> dict[str, list[dict]]:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        return legacy_tables(db)
 
 
 class Store:
-    def __init__(self, path: str | Path):
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path))
+    def __init__(self, path: str | Path = DEFAULT_STATE_DB):
+        legacy = Path(path)
+        if legacy.name == "state.sqlite":
+            self.data_dir = legacy.parent
+            self.cache_dir = legacy.parent.parent / ".cache"
+            cache_path = self.cache_dir / "radar_cache.sqlite"
+        else:
+            # Custom state paths retain independent histories in their own directory.
+            self.data_dir = legacy.with_suffix(".state")
+            self.cache_dir = self.data_dir / ".cache"
+            cache_path = self.cache_dir / "radar_cache.sqlite"
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.lock_path = self.cache_dir / "state.lock"
+        self.db = sqlite3.connect(cache_path, timeout=20)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
-        self._migrate()
+        self.db.execute(CACHE_SCHEMA)
+        if legacy.is_file():
+            self.migrate(legacy)
 
-    def _migrate(self) -> None:
-        cols = {r[1] for r in self.db.execute("PRAGMA table_info(pushed)")}
-        if "arxiv_id" not in cols:
-            self.db.execute("ALTER TABLE pushed ADD COLUMN arxiv_id TEXT")
-        if "doi" not in cols:
-            self.db.execute("ALTER TABLE pushed ADD COLUMN doi TEXT")
-        self.db.commit()
+    def migrate(self, legacy: Path) -> None:
+        with file_lock(self.lock_path):
+            marker = self.cache_dir / "legacy-migrated"
+            if marker.exists():
+                return
+            # A newly provisioned CI cache may have no marker after migration.
+            with closing(sqlite3.connect(legacy.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                tables = legacy_tables(db)
+                for name, rows in tables.items():
+                    self._merge_unlocked(name, rows)
+                self.db.executemany("INSERT OR IGNORE INTO cache VALUES (?,?,?)", db.execute("SELECT * FROM cache"))
+                self.db.commit()
+            atomic_write(marker, "migrated\n")
 
-    # --- history ---------------------------------------------------------
+    def _read(self, name: str):
+        return read_state(self.data_dir / name)
+
+    def _merge_unlocked(self, name: str, rows) -> None:
+        path = self.data_dir / name
+        atomic_write(path, format_state(name, merge_state(name, self._read(name), rows)))
+
+    def merge(self, name: str, rows) -> None:
+        with file_lock(self.lock_path):
+            self._merge_unlocked(name, rows)
+
     def seen_keys(self) -> set[str]:
-        keys = {r[0] for r in self.db.execute("SELECT key FROM pushed")}
-        for r in self.db.execute("SELECT arxiv_id, doi FROM pushed"):
-            if r[0]:
-                keys.add(f"arxiv:{r[0]}")
-            if r[1]:
-                keys.add(f"doi:{str(r[1]).lower()}")
+        keys = set()
+        for row in self._read("pushed.jsonl"):
+            keys.add(row["key"])
+            for field, prefix in (("arxiv_id", "arxiv"), ("doi", "doi"), ("openalex_id", "openalex")):
+                if row.get(field):
+                    keys.add(f"{prefix}:{row[field]}")
+        for aid, version in self.versions().items():
+            pair = {f"arxiv:{aid}", f"doi:{version['doi']}"} if version.get("doi") else {f"arxiv:{aid}"}
+            if keys & pair:
+                keys.update(pair)
         return keys
 
     def seen_titles(self) -> set[str]:
-        return {r[0] for r in self.db.execute("SELECT norm_title FROM pushed")}
+        return {title for row in self._read("pushed.jsonl") if (title := norm_title(row["title"]))}
 
     def mark_pushed(self, papers: list[Paper]) -> None:
+        at = now()
+        rows = []
         for p in papers:
-            payload = {
-                "llm": p.llm, "signals": p.signals,
-                "pdf_url": p.pdf_link, "code_url": p.code_url,
-                "direction_topic": p.best_topic,
-            }
-            self.db.execute(
-                """INSERT OR REPLACE INTO pushed
-                   (key, norm_title, title, link, s2_ref, topic, score, pushed_at, payload, arxiv_id, doi)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                (p.key, norm_title(p.title), p.title, p.link, p.s2_ref, p.best_topic,
-                 p.final_score, now(), json.dumps(payload, ensure_ascii=False), p.arxiv_id, p.doi),
-            )
-        self.db.commit()
+            rows.append({
+                "key": p.key, "norm_title": norm_title(p.title), "title": p.title,
+                "link": p.link, "s2_ref": p.s2_ref, "arxiv_id": p.arxiv_id, "doi": p.doi,
+                "openalex_id": p.openalex_id, "authors": p.authors, "abstract": p.abstract,
+                "abstract_source": p.abstract_source, "published": p.published, "venue": p.venue,
+                "topic": p.best_topic, "direction": p.signals.get("direction", ""),
+                "score": p.final_score, "pushed_at": at,
+                "payload": {
+                    "llm": p.llm, "signals": p.signals, "pdf_url": p.pdf_link,
+                    "code_url": p.code_url, "direction_topic": p.best_topic,
+                    "publisher_url": p.signals.get("publisher_url") or p.url or p.link,
+                    "access_buttons": p.signals.get("access", []),
+                    "citation_context": p.signals.get("citation_context", []),
+                },
+            })
+        if rows:
+            self.merge("pushed.jsonl", rows)
 
     def find_pushed(self, needle: str):
-        q = f"%{needle.lower()}%"
-        return self.db.execute(
-            "SELECT * FROM pushed WHERE lower(key) LIKE ? OR lower(title) LIKE ? ORDER BY pushed_at DESC",
-            (q, q)).fetchall()
+        rows = self.recent_pushed(None)
+        exact = [row for row in rows if row["key"].casefold() == needle.casefold()]
+        return exact or [row for row in rows if needle.casefold() in (row["key"] + " " + row["title"]).casefold()]
 
-    def recent_pushed(self, limit: int = 30):
-        return self.db.execute(
-            "SELECT * FROM pushed ORDER BY pushed_at DESC, score DESC LIMIT ?", (limit,)).fetchall()
+    def recent_pushed(self, limit: int | None = 30):
+        rows = sorted(self._read("pushed.jsonl"), key=lambda r: (r["pushed_at"], r["score"] or 0), reverse=True)
+        return rows[:limit]
 
     def pushed_since(self, days: int):
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-        return self.db.execute(
-            "SELECT * FROM pushed WHERE pushed_at >= ? ORDER BY score DESC", (cutoff,)).fetchall()
+        return sorted((r for r in self._read("pushed.jsonl") if r["pushed_at"] >= cutoff),
+                      key=lambda r: r["score"] or 0, reverse=True)
 
-    # --- feedback --------------------------------------------------------
     def add_feedback(self, key: str, label: int, topic: str, title: str, s2_ref: str | None) -> None:
-        self.db.execute("INSERT OR REPLACE INTO feedback VALUES (?,?,?,?,?,?)",
-                        (key, label, topic, title, s2_ref, now()))
-        self.db.commit()
+        self.merge("feedback.jsonl", [{"key": key, "label": label, "topic": topic,
+                                       "title": title, "s2_ref": s2_ref, "created_at": now()}])
 
     def feedback_rows(self):
-        return self.db.execute("SELECT * FROM feedback").fetchall()
+        return list({row["key"]: row for row in self._read("feedback.jsonl")}.values())
+
+    def versions(self) -> dict:
+        return self._read("versions.json")
 
     # --- cache -----------------------------------------------------------
     def cache_get(self, k: str, max_age_days: float | None = None, *, empty_max_age_days: float | None = None):
@@ -133,6 +190,12 @@ class Store:
         )
         self.db.commit()
 
-    def log_run(self, stats: dict) -> None:
-        self.db.execute("INSERT INTO runs(at, stats) VALUES (?,?)", (now(), json.dumps(stats, ensure_ascii=False)))
-        self.db.commit()
+    def log_run(self, stats: dict, *, mode: str = "ci", dry_run: bool = False, success: bool = True) -> None:
+        self.merge("runs.jsonl", [{"id": uuid4().hex, "at": now(), "mode": mode,
+                                  "dry_run": dry_run, "success": success, "stats": stats}])
+
+    def runs(self) -> list[dict]:
+        return list(reversed(self._read("runs.jsonl")))
+
+    def close(self) -> None:
+        self.db.close()

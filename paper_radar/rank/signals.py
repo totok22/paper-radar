@@ -27,70 +27,13 @@ TIER2 = ["ICRA", "IROS", "RA-L", "RAL", "Robotics and Automation Letters", "T-IT
          "TPAMI", "Pattern Analysis and Machine Intelligence"]
 TIER3 = ["ITSC", "IV 20", "Intelligent Vehicles Symposium", "WACV", "ACC", "CDC", "L4DC", "Vehicle System Dynamics"]
 ACCEPT = re.compile(r"accept|to appear|published|camera[- ]ready|in proceedings|oral|spotlight", re.I)
-# On-road vehicles only. "robot", "planning", "MPC", and "control" alone are not enough:
-# they also match warehouse fleets, manipulators, and legged robots, which then clear the
-# embedding floor because those words sit in the topic profiles.
-_STRONG_DRIVING = re.compile(
-    r"(autonomous driving|self[- ]driving|on[- ]road|ego[- ]vehicle|"
-    r"lane[- ](?:change|keeping|changing)|urban driving|highway driving|"
-    r"traffic scenario|driving scenario|autonomous vehicle|"
-    r"\b(?:nuplan|nuscenes|waymo|womd|argoverse|carla|commonroad|metadrive|bench2drive)\b|"
-    r"\bhighway-env\b)",
-    re.I,
-)
-_WEAK_VEHICLE = re.compile(
-    r"\b(driving|driver|drivers|vehicle|vehicles|vehicular|automotive|automobile|"
-    r"car|cars|truck|trucks|motorway|roadway|intersection|highway|lane|traffic)\b",
-    re.I,
-)
-# Vehicle-control wording that often appears without the word "vehicle".
-# Checked only after the off-vehicle robotics screen, so a manipulator paper
-# that mentions yaw or MPC stays out.
-_VEHICLE_CONTROL = re.compile(
-    r"(path[- ]tracking|lane[- ]keeping|"
-    r"\b(?:tire|tyre|tires|tyres)\b|\bsteering\b|"
-    r"yaw[- ](?:rate|moment|stability|control|dynamics)|"
-    r"\bsideslip\b|\bchassis\b|"
-    r"bicycle model|single[- ]track|"
-    r"adaptive cruise|\bcruise control\b|"
-    r"\bwheel slip\b|\bundersteer\b|\boversteer\b|"
-    r"automated vehicle|ground vehicle|"
-    r"vehicle dynamics|electric vehicle)",
-    re.I,
-)
-# Non-vehicle robotics. Kept only when the same text also has a strong driving phrase
-# (the method is explicitly carried over to on-road vehicles).
-_OFF_VEHICLE = re.compile(
-    r"(robotic manipulator|robot manipulator|manipulator arm|robotic arm|robot arm|"
-    r"\bgripper\b|\bgrasping\b|end[- ]effector|pick[- ]and[- ]place|bin picking|"
-    r"\bwarehouse\b|fulfillment center|fulfilment centre|"
-    r"\blegged\b|\bhumanoid\b|\bquadruped\b|\bbiped\b|"
-    r"\bdrone\b|\buav\b|unmanned aerial|quadrotor|quadcopter|"
-    r"surgical robot|household robot|domestic robot|mobile manipulator|"
-    r"multi[- ]robot)",
-    re.I,
-)
+def domain_label(p, domain: dict | None = None) -> str:
+    from ..domain import relevant
+    return "vehicle" if relevant(p, domain) else "out"
 
 
-def _domain_text(p) -> str:
-    raw = f"{p.title}\n{p.abstract}"
-    return re.sub(r"network traffic", " ", raw, flags=re.I)
-
-
-def domain_label(p) -> str:
-    """`vehicle` or `out`. Transfer into driving still counts as vehicle."""
-    text = _domain_text(p)
-    if _STRONG_DRIVING.search(text):
-        return "vehicle"
-    if _OFF_VEHICLE.search(text):
-        return "out"
-    if _WEAK_VEHICLE.search(text) or _VEHICLE_CONTROL.search(text):
-        return "vehicle"
-    return "out"
-
-
-def in_domain(p) -> bool:
-    return domain_label(p) == "vehicle"
+def in_domain(p, domain: dict | None = None) -> bool:
+    return domain_label(p, domain) == "vehicle"
 
 # Substring match against OpenAlex affiliation strings. Short names are anchored.
 _LABS = (
@@ -122,15 +65,16 @@ def venue_signal(p) -> tuple[float, str]:
     return 0.0, ""
 
 
-def rigor_signal(p) -> tuple[float, list[str]]:
+def rigor_signal(p, domain=None) -> tuple[float, list[str]]:
     t = f"{p.abstract} {p.comments}".lower()
-    hits = [k for grp in RIGOR.values() for k in grp if k in t]
+    groups = RIGOR | ((domain or {}).get("rigor_terms") or {})
+    hits = [k for grp in groups.values() for k in grp if k in t]
     s = 0.0
-    if any(k in t for k in RIGOR["benchmark"]):
+    if any(k in t for k in groups["benchmark"]):
         s += 0.5
-    if any(k in t for k in RIGOR["real"]):
+    if any(k in t for k in groups["real"]):
         s += 0.35
-    if any(k in t for k in RIGOR["code"]) or p.code_url:
+    if any(k in t for k in groups["code"]) or p.code_url:
         s += 0.15
     return min(s, 1.0), hits
 
@@ -145,11 +89,11 @@ def institution_signal(p) -> tuple[float, str]:
     return 0.0, ""
 
 
-def compute_basic(papers) -> None:
+def compute_basic(papers, domain=None) -> None:
     for p in papers:
         annotate_local(p)
         vs, vname = venue_signal(p)
-        rs, hits = rigor_signal(p)
+        rs, hits = rigor_signal(p, domain)
         inst, iname = institution_signal(p)
         # Keep a stronger score already filled by OpenReview / an earlier pass.
         prev = float(p.signals.get("venue") or 0)

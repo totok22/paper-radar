@@ -81,6 +81,7 @@ def _to_paper(w: dict, src: str) -> Paper:
     cites = w.get("cited_by_count")
     return Paper(
         title=w.get("title") or w.get("display_name") or "",
+        openalex_id=w.get("id"), abstract_source="openalex",
         abstract=_abstract(w.get("abstract_inverted_index")),
         authors=[a["author"]["display_name"] for a in (w.get("authorships") or [])[:20] if a.get("author")],
         published=w.get("publication_date") or "",
@@ -147,7 +148,8 @@ class OpenAlexJournalSource(_OpenAlexBase):
     name = "journals"
 
     def fetch(self, topics) -> list[Paper]:
-        issns = self.scfg.get("issns", {})
+        issns = {name: issn for name, issn in self.scfg.get("issns", {}).items() if issn}
+        self.per_journal = {f"期刊:{name}": 0 for name in issns}
         if not issns:
             return []
         days = self.window_days(minimum=7)  # journals index slower
@@ -162,7 +164,14 @@ class OpenAlexJournalSource(_OpenAlexBase):
                 log.warning("OpenAlex journals failed: %s", None if r is None else r.status_code)
                 break
             js = r.json()
-            out += [_to_paper(w, "journals") for w in js.get("results", []) if w.get("title")]
+            for item in js.get("results", []):
+                if not item.get("title"):
+                    continue
+                out.append(_to_paper(item, "journals"))
+                loc = (item.get("primary_location") or {}).get("source") or {}
+                for name, issn in issns.items():
+                    if issn.upper() in {str(v).upper() for v in (loc.get("issn") or [])}:
+                        self.per_journal[f"期刊:{name}"] += 1
             cursor = js.get("meta", {}).get("next_cursor")
             if not cursor:
                 break

@@ -4,7 +4,7 @@ from .base import InterestSource, Topic
 
 
 class FeedbackInterestSource(InterestSource):
-    """Feeds 👍/👎 feedback (from the SQLite store) back into topic profiles."""
+    """Feed the latest explicit ratings back into topic profiles."""
 
     name = "feedback"
 
@@ -13,6 +13,8 @@ class FeedbackInterestSource(InterestSource):
 
     def contribute(self, topics: dict[str, Topic]) -> None:
         for row in self.store.feedback_rows():
+            if not row["label"]:
+                continue
             t = topics.get(row["topic"]) if row["topic"] else None
             targets = [t] if t else list(topics.values())
             for tp in targets:

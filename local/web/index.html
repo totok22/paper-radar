@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Paper Radar</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到主内容</a>
+
+  <header class="topbar" role="banner">
+    <div class="topbar-inner">
+      <div class="topbar-row">
+        <div class="brand">
+          <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <circle cx="12" cy="12" r="4.5"></circle>
+            <line x1="12" y1="12" x2="18.5" y2="5.5"></line>
+          </svg>
+          <span class="brand-name">Paper Radar</span>
+        </div>
+
+        <div id="overview-strip" class="overview-strip" aria-live="polite">
+          <span class="meta-muted">正在连接本机服务…</span>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" id="btn-global-jobs" class="btn btn-ghost btn-sm hidden" title="查看后台任务队列">
+            <span class="job-spinner" aria-hidden="true"></span>
+            <span id="btn-global-jobs-text">后台任务</span>
+          </button>
+          <button type="button" id="btn-global-pull" class="btn btn-secondary btn-sm" aria-label="拉取云端日报" title="从 GitHub 合并最新云端日报、运行记录与反馈（不动本地代码）">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M5 21h14"></path></svg>
+            <span class="sync-long">拉取云端日报</span><span class="sync-short">拉取日报</span>
+          </button>
+          <button type="button" id="btn-global-sync" class="btn btn-secondary btn-sm" aria-label="推送配置到云端" title="将本地配置、Zotero 清单与论文反馈推送到 GitHub（不推送代码）">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V7"></path><path d="m7 12 5-5 5 5"></path><path d="M5 3h14"></path></svg>
+            <span class="sync-long">推送配置到云端</span><span class="sync-short">推送配置</span>
+          </button>
+        </div>
+      </div>
+
+      <nav class="primary-nav" aria-label="控制台主导航" role="tablist">
+        <button type="button" class="nav-tab" role="tab" data-tab="papers" aria-selected="true">
+          日报阅读
+          <span id="nav-badge-papers" class="tab-count hidden"></span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" data-tab="downloads" aria-selected="false">
+          下载队列
+          <span id="nav-badge-downloads" class="tab-count hidden"></span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" data-tab="zotero" aria-selected="false">
+          Zotero 同步
+        </button>
+        <button type="button" class="nav-tab" role="tab" data-tab="watchlist" aria-selected="false">
+          追踪清单
+          <span id="nav-badge-watchlist" class="tab-count hidden"></span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" data-tab="config" aria-selected="false">
+          方向与配置
+          <span id="nav-badge-config" class="tab-dot hidden" title="有未保存更改"></span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" data-tab="ops" aria-selected="false">
+          运行与同步
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" class="workspace" tabindex="-1">
+    <div id="global-banner" class="banner hidden" role="alert"></div>
+    <div id="view-root" class="view-root"></div>
+  </main>
+
+  <dialog id="modal-backdrop" class="modal-panel" aria-labelledby="modal-title">
+      <div class="modal-header">
+        <h2 id="modal-title" class="modal-title"></h2>
+        <button type="button" id="modal-close" class="btn btn-ghost btn-sm" aria-label="关闭弹窗">关闭</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-footer" class="modal-footer hidden"></div>
+  </dialog>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

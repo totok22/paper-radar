@@ -1,8 +1,9 @@
 name: paper-radar daily
 
 on:
+  # UTC. 修改时把同一 cron 写入 config.yaml 的 schedule.cron。
   schedule:
-    - cron: "30 0 * * *"   # 00:30 UTC = 北京时间 08:30（GitHub 定时可能延迟 5-30 分钟）
+    - cron: "30 0 * * 1"   # 00:30 UTC = 北京时间 08:30（GitHub 定时可能延迟 5-30 分钟）
   workflow_dispatch:
     inputs:
       days:
@@ -15,7 +16,7 @@ on:
         default: "false"
 
 permissions:
-  contents: write   # 提交 data/state.sqlite 和 reports/
+  contents: write   # 提交 纯文本状态 和 reports/
 
 concurrency:
   group: paper-radar
@@ -32,6 +33,11 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt markdown
+      - uses: actions/cache@v5
+        with:
+          path: .cache/radar_cache.sqlite
+          key: radar-cache-v2-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: radar-cache-v2-${{ runner.os }}-
       - name: Run paper-radar
         env:
           FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
@@ -51,11 +57,13 @@ jobs:
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
           FEISHU_RECEIVE_ID: ${{ secrets.FEISHU_RECEIVE_ID }}
           FEISHU_RECEIVE_ID_TYPE: ${{ secrets.FEISHU_RECEIVE_ID_TYPE }}
+          RADAR_DAYS: ${{ inputs.days }}
+          RADAR_DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          ARGS=""
-          if [ -n "${{ github.event.inputs.days }}" ]; then ARGS="$ARGS --days ${{ github.event.inputs.days }}"; fi
-          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
-          python -m paper_radar run $ARGS
+          args=(--mode ci)
+          if [ -n "$RADAR_DAYS" ]; then args+=(--days "$RADAR_DAYS"); fi
+          if [ "$RADAR_DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          python -m paper_radar run "${args[@]}"
       - name: Upload report artifact
         if: always()
         uses: actions/upload-artifact@v7
@@ -65,11 +73,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - name: Commit state & report
-        # dry-run 只看结果：不提交 state.sqlite / reports，避免污染历史（报告见上面的 artifact）
+        # dry-run 只看结果：不提交状态或报告，避免污染历史（报告见上面的 artifact）
         if: always() && github.event.inputs.dry_run != 'true'
         run: |
-          git config user.name "paper-radar-bot"
-          git config user.email "actions@users.noreply.github.com"
-          git add data/state.sqlite reports/ || true
-          git diff --cached --quiet || git commit -m "radar: $(date -u +%F) state & report"
-          git push || true
+          bash .github/scripts/commit-state.sh "radar: $(date -u +%F) state & report" data/pushed.jsonl data/feedback.jsonl data/versions.json data/runs.jsonl reports/

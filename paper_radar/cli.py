@@ -75,12 +75,14 @@ def main(argv=None):
     r = sub.add_parser("run", help="运行一次完整流程")
     r.add_argument("--dry-run", action="store_true", help="不推送飞书、不写入已推送历史")
     r.add_argument("--no-mark", action="store_true", help="推送但不记录历史（调试用）")
+    r.add_argument("--mode", choices=["ci", "local"], default="ci")
     r.add_argument("--days", type=int, help="覆盖 lookback_days")
     f = sub.add_parser("feedback", help="标记喜欢/不喜欢，下次运行喂给 S2 推荐和兴趣画像")
     f.add_argument("action", choices=["like", "dislike"])
     f.add_argument("target", help="paper key（如 arxiv:2410.23262）、arXiv ID、DOI 或标题片段")
     f.add_argument("--topic", help="归入哪个子方向 id（默认沿用推送时的子方向）")
     f.add_argument("--title", help="未推送过的论文可附标题")
+    sub.add_parser("ui", help="打开本机控制台")
     sub.add_parser("recent", help="查看最近推送")
     sub.add_parser("topics", help="查看子方向配置")
     sub.add_parser("validate", help="检查 config.yaml")
@@ -91,13 +93,21 @@ def main(argv=None):
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("urllib3").setLevel(logging.WARNING)
+    if args.cmd == "ui":
+        from local.server import serve
+        serve(args.config)
+        return
     cfg = load_config(args.config)
     if args.cmd == "run":
-        if args.days:
-            cfg["lookback_days"] = args.days
+        if args.days is not None:
+            if args.days < 1:
+                ap.error("--days 必须 ≥ 1")
+            cfg["_days_override"] = args.days
         from .pipeline import run
-        res = run(cfg, dry_run=args.dry_run, no_mark=args.no_mark)
+        res = run(cfg, dry_run=args.dry_run, no_mark=args.no_mark, mode=args.mode)
         print(json.dumps(res["stats"], ensure_ascii=False, indent=1))
+        if res["stats"].get("delivery_failed"):
+            raise SystemExit(1)
     elif args.cmd == "feedback":
         _feedback(cfg, args)
     elif args.cmd == "recent":

@@ -296,7 +296,7 @@ def test_fetch_fills_journal_biblio_by_doi(monkeypatch):
             return Resp(200, {"results": [{
                 "title": "Tire model identification for path tracking",
                 "url": "https://doi.org/10.1080/00423114.2024.9",
-                "summary": "A long search summary that must stay in place. " * 4,
+                "summary": "A long search summary that must yield to formal metadata. " * 4,
                 "rerank_score": 1.6,
             }]})
         if "openalex.org/works/doi:" in url:
@@ -330,5 +330,6 @@ def test_fetch_fills_journal_biblio_by_doi(monkeypatch):
     assert paper.authors == ["Li Wei"]
     assert paper.published == "2024-05-02"
     assert paper.venue == "Vehicle System Dynamics"
-    assert paper.abstract.startswith("A long search summary")
+    assert paper.abstract == "Different abstract"
+    assert paper.abstract_source == "openalex"
     assert src.sent == 4  # 3 base queries + 1 extra

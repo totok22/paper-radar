@@ -186,7 +186,7 @@ def hit_to_paper(hit: dict) -> Paper:
     abstract = (hit.get("summary") or hit.get("snippet") or "").strip()
     paper = Paper(
         title=" ".join((hit.get("title") or "").split()),
-        abstract=abstract,
+        abstract=abstract, abstract_source="search_summary",
         url=url,
         arxiv_id=aid,
         doi=doi,
@@ -252,6 +252,7 @@ def parse_arxiv_atom(xml: str) -> dict[str, dict]:
             "abstract": " ".join((e.get("summary") or "").split()),
             "authors": [a.get("name", "") for a in e.get("authors", []) if a.get("name")],
             "published": published,
+            "doi": norm_doi(e.get("arxiv_doi")),
             "comments": " ".join([e.get("arxiv_comment", ""), e.get("arxiv_journal_ref", "")]).strip(),
             "categories": [t.get("term", "") for t in e.get("tags", []) if t.get("term")],
         }
@@ -292,6 +293,7 @@ def biblio_from_openalex(work: dict) -> dict:
         "authors": authors,
         "published": sane_date((work.get("publication_date") or "").strip()),
         "venue": venue,
+        "openalex_id": work.get("id"), "abstract_source": "openalex",
         "abstract": _inverted_abstract(work.get("abstract_inverted_index")),
         "pdf_url": pdf,
         "doi": norm_doi(work.get("doi")),
@@ -351,7 +353,7 @@ def biblio_from_crossref(message: dict) -> dict:
 
 
 def apply_biblio(paper: Paper, info: dict) -> bool:
-    """Fill only blank bibliographic fields. A real abstract is left alone."""
+    """Fill bibliographic gaps and replace snippets with formal abstracts."""
     if not info:
         return False
     changed = False
@@ -375,9 +377,15 @@ def apply_biblio(paper: Paper, info: dict) -> bool:
     if doi and not paper.doi:
         paper.doi = doi
         changed = True
+    from ..models import norm_openalex
+    if not paper.openalex_id and (work_id := norm_openalex(info.get("openalex_id"))):
+        paper.openalex_id = work_id
+        changed = True
     abstract = " ".join((info.get("abstract") or "").split())
-    if abstract and len(paper.abstract or "") < 80 and len(abstract) > len(paper.abstract or ""):
+    if abstract and (not paper.abstract or paper.abstract_source == "search_summary"
+                     or (not paper.abstract_source and len(paper.abstract) < 80 and len(abstract) > len(paper.abstract))):
         paper.abstract = abstract
+        paper.abstract_source = info.get("abstract_source") or "biblio"
         changed = True
     return changed
 
@@ -390,6 +398,7 @@ def apply_arxiv_meta(papers: list[Paper], meta: dict[str, dict]) -> int:
             continue
         if e.get("abstract"):
             p.abstract = e["abstract"]
+            p.abstract_source = "arxiv"
             n += 1
         if e.get("title"):
             p.title = e["title"]
@@ -622,7 +631,7 @@ class DeepSeekSearchSource(Source):
         for paper in out:
             if paper.arxiv_id or not paper.doi or meta_used >= meta_limit:
                 continue
-            if paper.authors and paper.published:
+            if paper.authors and paper.published and paper.abstract_source != "search_summary":
                 continue
             meta_used += 1
             try:

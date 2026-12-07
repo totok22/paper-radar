@@ -23,8 +23,9 @@ class Resp:
 
 
 def test_llm_json_and_heuristic_chinese():
-    from paper_radar.rank.llm import BATCH, SINGLE
-    assert "机械臂" in SINGLE and "道路车辆" in BATCH
+    from paper_radar.rank.llm import BATCH, SINGLE, LLMReviewer
+    assert "{scope}" in SINGLE and "{scope}" in BATCH
+    assert LLMReviewer({}, {}, {"scope_prompt": "无人机仿真"}).scope == "无人机仿真"
     raw = "```json\n{\"reviews\": [{\"i\": 1, \"topic\": \"plan\", \"relevance\": 9, \"novelty\": 4, \"rigor\": 7, \"beginner\": 6, \"tldr\": \"用语言模型扩展驾驶基元。\", \"reason\": \"贴近规划方向。\"}]}\n```"
     data = extract_json(raw)
     review = normalize_review(data["reviews"][0], {"plan"})
@@ -98,7 +99,7 @@ def test_pdf_delivery_disabled_unless_app_env_and_dry_run_does_not_upload(monkey
 
 def test_config_flag_works_after_subcommand(tmp_path, monkeypatch):
     from paper_radar.cli import main
-    monkeypatch.setattr("paper_radar.pipeline.run", lambda cfg, dry_run=False, no_mark=False: {"stats": {"ok": True, "dry": dry_run}})
+    monkeypatch.setattr("paper_radar.pipeline.run", lambda cfg, dry_run=False, no_mark=False, mode="ci": {"stats": {"ok": True, "dry": dry_run}})
     cfg_path = tmp_path / "c.yaml"
     cfg_path.write_text("topics:\n- {id: t, name: n, direction: d, description: autonomous driving planning}\nlookback_days: 2\n", encoding="utf-8")
     main(["run", "-c", str(cfg_path), "--dry-run"])

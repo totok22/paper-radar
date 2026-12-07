@@ -13,6 +13,8 @@ from paper_radar.pdf import (
     deepseek_hit_url,
     deepseek_pdf_queries,
     hal_pdf_url,
+    is_trusted_pdf_url,
+    looks_like_pdf,
     normalize_pdf_url,
     pdf_button_label,
     pick_arxiv_entry,
@@ -200,6 +202,85 @@ def test_hal_fills_pdf_and_unverifiable_is_not_cached(tmp_path, monkeypatch):
                     doi="10.1109/TIV.2024.9", abstract="a" * 40)
     assert resolve_pdfs([blocked], cfg, store) == 0
     assert store.cache_get("pdf-resolve:v1:10.1109/tiv.2024.9") is None
+
+
+def test_trusted_hal_urls_cover_portals_and_ignore_the_query():
+    trusted = [
+        "https://hal.science/hal-02961487/document",
+        "https://inria.hal.science/hal-00987594v2/document",
+        "https://hal.science/hal-01844919/file/paper_final.pdf",
+        "https://shs.hal.science/halshs-03761153/document",
+        "https://dumas.ccsd.cnrs.fr/dumas-01522008/document",
+        "https://hal-lirmm.ccsd.cnrs.fr/lirmm-01234567/document",
+        "https://hal.inrae.fr/hal-02801208/document",
+        "https://hal.univ-lorraine.fr/hal-01842245/document?x=1",
+        "https://hal.sorbonne-universite.fr/hal-03201622/file/My%20paper.pdf",
+    ]
+    for url in trusted:
+        assert is_trusted_pdf_url(url), url
+        assert looks_like_pdf(url), url
+    rejected = [
+        "https://hal.science/search/index?q=a&next=/document",  # `/document` only in the query
+        "https://hal.science/hal-02961487",                      # landing page
+        "https://hal.science/hal-02961487/file/notes.docx",
+        "https://hal.science.evil.com/hal-02961487/document",
+        "https://evil.com/hal.science/hal-02961487/document",
+        "https://hal.science@evil.com/hal-02961487/document",
+        "https://halo.example.fr/hal-02961487/document",         # not a HAL portal
+        "https://repo.example.edu/hal-02961487/document",
+        "ftp://hal.science/hal-02961487/document",
+        "",
+    ]
+    for url in rejected:
+        assert not is_trusted_pdf_url(url), url
+
+
+def test_hal_step_trusts_portal_urls_and_checks_the_doi_hal_returned(monkeypatch):
+    class Resp:
+        status_code = 200
+        headers = {}
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def serve(doc):
+        def fake(method, url, **kw):
+            if "openalex.org" in url:
+                return Resp({"locations": []})
+            if "archives-ouvertes" in url:
+                assert "doiId_s" in kw["params"]["fl"]
+                return Resp({"response": {"docs": [doc]}})
+            raise AssertionError(url)
+        return fake
+
+    cfg = {"pdf": {"lookup_limit": 5, "email": ""}, "institution": {"enabled": False}}
+    monkeypatch.setattr("paper_radar.pdf.confirm_pdf", lambda *a, **k: None)  # the JS wall
+
+    def paper():
+        return Paper(title="Model predictive path tracking for autonomous vehicles",
+                     doi="10.1109/TIV.2024.100", abstract="a" * 40)
+
+    # A portal outside *.hal.science, same DOI (case differs): accepted without a byte check.
+    portal = {"title_s": ["Model predictive path tracking for autonomous vehicles"],
+              "doiId_s": "10.1109/TIV.2024.100".lower(),
+              "fileMain_s": "https://hal.univ-lorraine.fr/hal-01842245/document"}
+    monkeypatch.setattr("paper_radar.pdf.request", serve(portal))
+    p1 = paper()
+    assert resolve_pdfs([p1], cfg) == 1
+    assert p1.pdf_url == "https://hal.univ-lorraine.fr/hal-01842245/document"
+    assert p1.signals["pdf_source"] == "hal"
+
+    # HAL answered with a neighbour: different DOI and an unrelated title. Not accepted.
+    neighbour = {"title_s": ["Gait recognition with wearable sensors"],
+                 "doiId_s": "10.1000/another.paper",
+                 "fileMain_s": "https://hal.science/hal-09999999/document"}
+    monkeypatch.setattr("paper_radar.pdf.request", serve(neighbour))
+    p2 = paper()
+    assert resolve_pdfs([p2], cfg) == 0
+    assert not p2.pdf_url
 
 
 def test_byte_check_reports_unverifiable(monkeypatch):

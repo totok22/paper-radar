@@ -16,10 +16,15 @@ def _prefer_pdf(a: str | None, b: str | None) -> str | None:
 
 
 def _merge(a: Paper, b: Paper) -> Paper:
-    for f in ("abstract", "venue", "comments", "doi", "arxiv_id", "s2_id", "published", "url", "code_url"):
+    for f in ("venue", "comments", "doi", "arxiv_id", "s2_id", "published", "url", "code_url", "openalex_id"):
         va, vb = getattr(a, f), getattr(b, f)
-        if not va or (f == "abstract" and vb and len(vb) > len(va)):
+        if not va:
             setattr(a, f, vb)
+    def abstract_priority(paper):
+        return (bool(paper.abstract), paper.abstract_source != "search_summary", len(paper.abstract))
+    if abstract_priority(b) > abstract_priority(a):
+        a.abstract, a.abstract_source = b.abstract, b.abstract_source
+    a.signals = {**b.signals, **a.signals}
     a.pdf_url = _prefer_pdf(a.pdf_url, b.pdf_url)
     a.authors = a.authors or b.authors
     if len(b.affiliations) > len(a.affiliations):
@@ -36,54 +41,65 @@ def _ids(p: Paper) -> list[str]:
     aid = norm_arxiv(p.arxiv_id) or arxiv_from_doi(p.doi)
     if aid:
         p.arxiv_id = aid
-        ids.append(f"a:{aid}")
+        ids.append(f"arxiv:{aid}")
     doi = norm_doi(p.doi)
     if doi:
         p.doi = doi
-        ids.append(f"d:{doi}")
+        ids.append(f"doi:{doi}")
+    if p.openalex_id:
+        ids.append(f"openalex:{p.openalex_id}")
     return ids
-
-
-def _seen_hit(p: Paper, seen_keys: set[str]) -> bool:
-    if p.key in seen_keys:
-        return True
-    if p.arxiv_id and f"arxiv:{p.arxiv_id}" in seen_keys:
-        return True
-    if p.doi and f"doi:{p.doi}" in seen_keys:
-        return True
-    return False
 
 
 def dedup(papers: list[Paper], seen_keys: set[str] = frozenset(), seen_titles: set[str] = frozenset(),
           fuzzy: float = 0.93) -> list[Paper]:
-    by_id: dict[str, Paper] = {}
-    out: list[Paper] = []
-    titles: dict[str, Paper] = {}
+    by_id: dict[str, int] = {}
+    titles: dict[str, int] = {}
+    candidates: list[tuple[Paper, str, list[str]]] = []
+    parents: list[int] = []
+
+    def root(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
     for p in papers:
-        if not p.title or len(p.title) < 8:
-            continue
         nt = norm_title(p.title)
+        cjk = sum("\u3400" <= c <= "\u9fff" for c in nt)
+        if not nt or (len(nt) < 8 and cjk < 3):
+            continue
         ids = _ids(p)
-        hit = next((by_id[i] for i in ids if i in by_id), None) or titles.get(nt)
-        if hit is None and fuzzy < 1 and len(nt) >= 12:
-            prefix = nt[:12]
-            for t2, q in titles.items():
-                if t2[:12] == prefix and SequenceMatcher(None, nt, t2).ratio() >= fuzzy:
-                    hit = q
+        index = len(candidates)
+        candidates.append((p, nt, ids))
+        parents.append(index)
+        hits = [by_id[i] for i in ids if i in by_id]
+        if nt in titles:
+            hits.append(titles[nt])
+        elif not hits and fuzzy < 1 and len(nt) >= 12:
+            for title, match in titles.items():
+                if title[:12] == nt[:12] and SequenceMatcher(None, nt, title).ratio() >= fuzzy:
+                    hits.append(match)
                     break
-        if hit is not None:
-            _merge(hit, p)
-            for i in _ids(hit):
-                by_id[i] = hit
-            continue
-        out.append(p)
-        titles[nt] = p
-        for i in ids:
-            by_id[i] = p
-    kept = []
-    for p in out:
-        annotate_local(p)
-        if _seen_hit(p, seen_keys) or norm_title(p.title) in seen_titles:
-            continue
-        kept.append(p)
+        if hits:
+            roots = {root(i) for i in hits}
+            first = min(roots)
+            for other in roots | {index}:
+                parents[other] = first
+        titles[nt] = index
+        by_id.update(dict.fromkeys(ids, index))
+
+    merged: dict[int, Paper] = {}
+    seen: set[int] = set()
+    for index, (p, title, ids) in enumerate(candidates):
+        group = root(index)
+        if p.key in seen_keys or seen_keys.intersection(ids) or title in seen_titles:
+            seen.add(group)
+        if group in merged:
+            _merge(merged[group], p)
+        else:
+            merged[group] = p
+    kept = [paper for group, paper in merged.items() if group not in seen]
+    for paper in kept:
+        annotate_local(paper)
     return kept

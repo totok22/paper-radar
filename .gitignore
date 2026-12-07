@@ -29,3 +29,8 @@ data/*.sqlite-shm
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Local radar cache, download index and legacy database backups
+.cache/
+*.state/
+data/state.sqlite

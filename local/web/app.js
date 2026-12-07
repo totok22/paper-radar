@@ -3,9 +3,9 @@ import {
 } from './api.js';
 import { renderPapersView } from './pages_papers.js';
 import { renderDownloadsView, renderZoteroView, renderWatchlistView } from './pages_workspace.js';
-import { renderConfigView, renderOpsView } from './pages_admin.js';
+import { renderConfigView, renderSettingsView, renderOpsView } from './pages_admin.js';
 
-const VALID_TABS = new Set(['papers', 'downloads', 'zotero', 'watchlist', 'config', 'ops']);
+const VALID_TABS = new Set(['papers', 'downloads', 'zotero', 'watchlist', 'config', 'settings', 'ops']);
 
 const state = {
   tab: 'papers',
@@ -29,6 +29,7 @@ const state = {
   configBusy: false,
   configValidation: null,
   configSubtab: 'topics',
+  settingsSubtab: 'secrets',
   configTopicDir: '',
   expandedTopicKeys: new Set(),
   runs: null,
@@ -260,6 +261,7 @@ function rerender(fromBackgroundPoll = false) {
   else if (state.tab === 'zotero') renderZoteroView(viewRoot, ctx);
   else if (state.tab === 'watchlist') renderWatchlistView(viewRoot, ctx);
   else if (state.tab === 'config') renderConfigView(viewRoot, ctx);
+  else if (state.tab === 'settings') renderSettingsView(viewRoot, ctx);
   else if (state.tab === 'ops') renderOpsView(viewRoot, ctx);
 }
 
@@ -425,24 +427,46 @@ async function loadGitHub() {
   rerender(true);
 }
 
-async function loadSecrets(silent = false) {
-  if (!silent) state.loading.secrets = true;
-  if (!silent) rerender();
-  try {
-    const data = await api.getSecrets();
+async function loadSecrets(silent = false, refreshCloud = false) {
+  if (!silent && !state.secrets) {
+    state.loading.secrets = true;
+    rerender();
+  }
+  const applyData = (data) => {
     state.secrets = data;
     state.errors.secrets = null;
-    // Populate non-secret inputs if user hasn't typed overrides
     const vals = data.values || {};
     for (const [k, info] of Object.entries(vals)) {
       if (!info.secret && state.secretsDraft[k] === undefined) {
         state.secretsDraft[k] = info.value || '';
       }
     }
+  };
+  try {
+    // Phase 1: instant local .env + Python/Git status (<10ms)
+    if (!state.secrets || !refreshCloud) {
+      const fast = await api.getSecrets(false, false);
+      applyData({
+        ...fast,
+        github_secrets: state.secrets?.github_secrets ?? null,
+        github_repository: state.secrets?.github_repository ?? null,
+        github_checked: Boolean(state.secrets?.github_checked && !refreshCloud),
+      });
+      state.loading.secrets = false;
+      rerender(true);
+    }
+    // Phase 2: non-blocking GitHub Actions secrets check (cached 60s server-side)
+    if (!state.secrets?.github_checked || refreshCloud) {
+      state.loading.secretsCloud = true;
+      rerender(true);
+      const full = await api.getSecrets(true, refreshCloud);
+      applyData(full);
+    }
   } catch (err) {
-    state.errors.secrets = err.message;
+    if (!state.secrets) state.errors.secrets = err.message;
   } finally {
     state.loading.secrets = false;
+    state.loading.secretsCloud = false;
     rerender(true);
   }
 }
@@ -585,14 +609,16 @@ function navigate(tab, updateHash = true) {
   if (next === 'config') {
     if (!state.configDraft) loadConfig();
     if (state.configSubtab === 'recall' && !state.runs) loadRuns();
-    if (state.configSubtab === 'secrets' && !state.secrets) loadSecrets();
+  }
+  if (next === 'settings') {
+    if (!state.secrets) loadSecrets();
+    if (!state.configDraft) loadConfig();
   }
   if (next === 'ops') {
     loadGitHub();
     loadOverview(true);
     loadRuns(true);
     loadJobs(true);
-    if (!state.secrets) loadSecrets(true);
     if (!state.evalCases) loadEvalCases();
   }
 }

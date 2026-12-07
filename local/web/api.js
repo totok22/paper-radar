@@ -179,7 +179,9 @@ export const api = {
     method: 'POST',
     body: JSON.stringify({ auto_pull: Boolean(autoPull) }),
   }),
-  getSecrets: () => requestJson('/api/secrets'),
+  getSecrets: (cloud = true, refresh = false) => requestJson(
+    `/api/secrets?cloud=${cloud ? '1' : '0'}${refresh ? '&refresh=1' : ''}`,
+  ),
   saveSecrets: (values, clear = []) => requestJson('/api/secrets', {
     method: 'PUT',
     body: JSON.stringify({ values, clear }),
@@ -200,7 +202,7 @@ export const api = {
 };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const SVG_TAGS = new Set(['svg', 'circle', 'line', 'path', 'rect', 'polyline', 'polygon', 'g']);
+const SVG_TAGS = new Set(['svg', 'circle', 'ellipse', 'line', 'path', 'rect', 'polyline', 'polygon', 'g']);
 
 /** Safe DOM builder — uses textContent for strings, never raw innerHTML for user/API data. */
 export function el(tag, attrs = null, ...children) {
@@ -244,6 +246,38 @@ export function el(tag, attrs = null, ...children) {
     node.value = String(attrs.value);
   }
   return node;
+}
+
+export function icon(name, size = 15, cls = 'ui-icon') {
+  const shapes = {
+    compass: [el('circle', { cx: '12', cy: '12', r: '10' }), el('polygon', { points: '16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76' })],
+    settings: [el('circle', { cx: '12', cy: '12', r: '3' }), el('path', { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' })],
+    key: [el('path', { d: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4' })],
+    bell: [el('path', { d: 'M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9' }), el('path', { d: 'M13.73 21a2 2 0 0 1-3.46 0' })],
+    sparkles: [el('path', { d: 'M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z' })],
+    clock: [el('circle', { cx: '12', cy: '12', r: '10' }), el('polyline', { points: '12 6 12 12 16 14' })],
+    cloud: [el('path', { d: 'M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z' })],
+    git: [el('circle', { cx: '18', cy: '18', r: '3' }), el('circle', { cx: '6', cy: '6', r: '3' }), el('path', { d: 'M6 21V9a9 9 0 0 0 9 9' })],
+    play: [el('polygon', { points: '5 3 19 12 5 21 5 3' })],
+    shield: [el('path', { d: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z' }), el('polyline', { points: '9 12 11 14 15 10' })],
+    filter: [el('polygon', { points: '22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3' })],
+    book: [el('path', { d: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20' }), el('path', { d: 'M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z' })],
+    chart: [el('line', { x1: '18', y1: '20', x2: '18', y2: '10' }), el('line', { x1: '12', y1: '20', x2: '12', y2: '4' }), el('line', { x1: '6', y1: '20', x2: '6', y2: '14' })],
+    layers: [el('polygon', { points: '12 2 2 7 12 12 22 7 12 2' }), el('polyline', { points: '2 17 12 22 22 17' }), el('polyline', { points: '2 12 12 17 22 12' })],
+    database: [el('ellipse', { cx: '12', cy: '5', rx: '9', ry: '3' }), el('path', { d: 'M21 12c0 1.66-4 3-9 3s-9-1.34-9-3' }), el('path', { d: 'M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5' })],
+  };
+  return el('svg', {
+    class: cls,
+    width: String(size),
+    height: String(size),
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '1.8',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+  }, ...(shapes[name] || shapes.settings));
 }
 
 export function safeUrl(raw) {

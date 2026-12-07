@@ -69,6 +69,7 @@ class Console:
         self.local_lock = self.cache / "console.lock"
         self.editor = ConfigEditor(self.config_path, self.state_lock)
         self.secrets = SecretsStore(self.root)
+        self._gh_cache = {"at": 0.0, "data": None}
         self.jobs = Jobs(self.cache / "jobs.json")
         self.stop = Event()
 
@@ -111,18 +112,51 @@ class Console:
 
         return self.jobs.submit("github_ci", work, token=action)
 
-    def secrets_status(self, *, include_github=True):
+    def secrets_status(self, *, include_github=True, force_github=False):
         data = self.secrets.status()
-        data["readiness"] = environment_readiness(self.root, self.secrets, self.git)
+        readiness = environment_readiness(self.root, self.secrets, self.git, check_gh_auth=False)
+        data["readiness"] = readiness
         data["github_secrets"] = None
         data["github_secrets_error"] = None
-        if include_github and data["readiness"]["gh_authed"] and data["readiness"]["git_ok"]:
-            try:
-                ci = GitHubCI(self.git)
-                data["github_secrets"] = ci.list_secrets()
-                data["github_repository"] = ci.repo
-            except (GitError, OSError, subprocess.SubprocessError) as exc:
-                data["github_secrets_error"] = str(exc)
+        data["github_checked"] = False
+        if include_github and readiness["gh_installed"] and readiness["git_ok"]:
+            now_mono = time.monotonic()
+            cached = self._gh_cache["data"]
+            if not force_github and cached is not None and now_mono - self._gh_cache["at"] < 60:
+                readiness["gh_authed"] = cached["gh_authed"]
+                data["github_secrets"] = cached["github_secrets"]
+                data["github_secrets_error"] = cached["github_secrets_error"]
+                data["github_repository"] = cached["github_repository"]
+                data["github_checked"] = True
+            else:
+                full_ready = environment_readiness(self.root, self.secrets, self.git, check_gh_auth=True)
+                readiness["gh_authed"] = full_ready["gh_authed"]
+                gh_list = None
+                gh_err = None
+                gh_repo = None
+                if readiness["gh_authed"]:
+                    try:
+                        ci = GitHubCI(self.git)
+                        gh_list = ci.list_secrets()
+                        gh_repo = ci.repo
+                    except (GitError, OSError, subprocess.SubprocessError) as exc:
+                        gh_err = str(exc)
+                self._gh_cache = {
+                    "at": now_mono,
+                    "data": {
+                        "gh_authed": readiness["gh_authed"],
+                        "github_secrets": gh_list,
+                        "github_secrets_error": gh_err,
+                        "github_repository": gh_repo,
+                    },
+                }
+                data["github_secrets"] = gh_list
+                data["github_secrets_error"] = gh_err
+                if gh_repo:
+                    data["github_repository"] = gh_repo
+                data["github_checked"] = True
+        elif include_github:
+            data["github_checked"] = True
         return data
 
     def save_secrets(self, body):
@@ -659,7 +693,11 @@ class Handler(BaseHTTPRequestHandler):
             "/api/jobs": lambda: {"jobs": app.jobs.list()}, "/api/config": app.editor.get,
             "/api/watchlist": app.watchlist, "/api/zotero/tree": app.zotero_tree,
             "/api/github/ci": app.github_status, "/api/github/proxy": app.github_proxy,
-            "/api/secrets": app.secrets_status, "/api/eval-cases": app.eval_cases,
+            "/api/secrets": lambda: app.secrets_status(
+                include_github=(query.get("cloud", ["1"])[0] != "0"),
+                force_github=(query.get("refresh", ["0"])[0] == "1"),
+            ),
+            "/api/eval-cases": app.eval_cases,
         }
         if path in endpoints:
             self.send_json(endpoints[path]())
@@ -694,7 +732,8 @@ class Handler(BaseHTTPRequestHandler):
             ".js": "text/javascript; charset=utf-8",
             ".png": "image/png",
         }
-        self.send_data((WEB / name).read_bytes(), kinds[Path(name).suffix])
+        headers = {"Cache-Control": "public, max-age=86400"} if name.endswith(".png") else {"Cache-Control": "no-store"}
+        self.send_data((WEB / name).read_bytes(), kinds[Path(name).suffix], headers=headers)
 
     def write_request(self, path, body):
         app = self.app

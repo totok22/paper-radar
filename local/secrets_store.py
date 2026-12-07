@@ -239,13 +239,13 @@ class SecretsStore:
         return {"sent": True, "signed": bool(target_secret)}
 
 
-def environment_readiness(root: Path, secrets: SecretsStore, git_state) -> dict:
+def environment_readiness(root: Path, secrets: SecretsStore, git_state, *, check_gh_auth: bool = True) -> dict:
     """Inspect local prerequisites for onboarding on macOS, Windows, and Ubuntu."""
     eff = secrets.effective_values()
     os_name = {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux")
     gh_path = shutil.which("gh")
     gh_authed = False
-    if gh_path:
+    if gh_path and check_gh_auth:
         try:
             proc = subprocess.run(
                 [gh_path, "auth", "status", "--hostname", "github.com"],

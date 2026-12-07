@@ -1,5 +1,5 @@
 import {
-  api, el, deepClone, formatTime, isJobActive, jobKindLabel, jobStatusInfo, safeUrl,
+  api, el, icon, deepClone, formatTime, isJobActive, jobKindLabel, jobStatusInfo, safeUrl,
 } from './api.js';
 
 const PRESET_JOURNALS = [
@@ -37,18 +37,76 @@ function linesToArray(str) {
 }
 
 // =========================================================================
-// Page 5: 方向、期刊与频率配置
+// Page 5: 研究方向与检索源（子方向、领域范围、期刊 RSS、召回统计）
 // =========================================================================
+
+function titleWithIcon(iconName, text, tag = 'h2', cls = 'panel-title') {
+  return el(tag, { class: `${cls} title-with-icon` }, icon(iconName, tag === 'h1' ? 19 : 16, 'title-icon'), el('span', null, text));
+}
+
+function renderConfigValidationBanner(ctx) {
+  const { state, actions } = ctx;
+  if (!state.configValidation) return null;
+  const v = state.configValidation;
+  const errs = Array.isArray(v.errors) ? v.errors : (v.error ? [v.error] : []);
+  const warns = Array.isArray(v.warnings) ? v.warnings : [];
+  if (errs.length > 0) {
+    return el('div', { class: 'banner banner-err' },
+      el('div', null,
+        el('strong', null, '配置校验未通过：'),
+        el('div', { style: { marginTop: '4px' } }, errs.join('；')),
+      ),
+      el('button', { type: 'button', class: 'btn btn-ghost btn-xs', onclick: () => { state.configValidation = null; actions.rerender(); } }, '关闭'),
+    );
+  }
+  if (warns.length > 0) {
+    return el('div', { class: 'banner banner-warn' },
+      el('div', null,
+        el('strong', null, `校验通过，但有 ${warns.length} 条提示：`),
+        el('ul', { style: { margin: '4px 0 0 18px', padding: 0 } }, warns.map((w) => el('li', null, w))),
+      ),
+      el('button', { type: 'button', class: 'btn btn-ghost btn-xs', onclick: () => { state.configValidation = null; actions.rerender(); } }, '关闭'),
+    );
+  }
+  return el('div', { class: 'banner banner-ok' },
+    el('span', null, '校验通过：未发现格式或逻辑问题。'),
+    el('button', { type: 'button', class: 'btn btn-ghost btn-xs', onclick: () => { state.configValidation = null; actions.rerender(); } }, '关闭'),
+  );
+}
+
+function renderConfigSaveActions(ctx) {
+  const { state, actions } = ctx;
+  return el('div', { class: 'view-actions' },
+    state.configDirty ? el('span', { class: 'badge badge-warn' }, '未保存') : null,
+    state.configDirty ? el('button', {
+      type: 'button',
+      class: 'btn btn-ghost btn-sm',
+      onclick: () => {
+        state.configDraft = deepClone(state.configBase);
+        state.configDirty = false;
+        state.configValidation = null;
+        actions.updateNavBadges();
+        actions.rerender();
+        actions.toast('已还原为上次加载的配置', 'ok');
+      },
+    }, '撤销更改') : null,
+    el('button', {
+      type: 'button',
+      class: 'btn btn-secondary btn-sm',
+      disabled: state.configBusy,
+      onclick: () => handleValidateConfig(ctx),
+    }, '校验配置'),
+    el('button', {
+      type: 'button',
+      class: 'btn btn-primary btn-sm',
+      disabled: state.configBusy,
+      onclick: () => handleSaveConfig(ctx),
+    }, state.configBusy ? '保存中…' : '保存配置'),
+  );
+}
 
 export function renderConfigView(root, ctx) {
   const { state, actions } = ctx;
-
-  if (state.loading.config && !state.configDraft) {
-    root.replaceChildren(
-      el('div', { class: 'panel' }, el('p', { class: 'meta-muted' }, '正在加载 config.yaml 配置…')),
-    );
-    return;
-  }
 
   if (state.errors.config && !state.configDraft) {
     root.replaceChildren(
@@ -60,8 +118,16 @@ export function renderConfigView(root, ctx) {
     return;
   }
 
+  if (!state.configDraft) {
+    root.replaceChildren(
+      el('div', { class: 'panel' }, el('p', { class: 'meta-muted' }, '正在加载研究方向与 config.yaml 配置…')),
+    );
+    return;
+  }
+
   const draft = ensureConfigSlices(state.configDraft);
-  const subtab = state.configSubtab || 'topics';
+  const validConfigTabs = new Set(['topics', 'domain', 'sources', 'recall']);
+  const subtab = validConfigTabs.has(state.configSubtab) ? state.configSubtab : 'topics';
 
   const markDirty = () => {
     state.configDirty = true;
@@ -69,89 +135,19 @@ export function renderConfigView(root, ctx) {
   };
 
   const header = el('div', { class: 'view-header' },
-    el('div', null,
-      el('h1', { class: 'view-title' }, '方向、期刊与频率配置'),
-
-    ),
-    subtab === 'secrets'
-      ? el('div', { class: 'view-actions' },
-          el('button', {
-            type: 'button',
-            class: 'btn btn-secondary btn-sm',
-            disabled: state.loading.secrets,
-            onclick: () => actions.loadSecrets(),
-          }, '刷新密钥状态'),
-        )
-      : el('div', { class: 'view-actions' },
-          state.configDirty ? el('span', { class: 'badge badge-warn' }, '未保存') : null,
-          state.configDirty ? el('button', {
-            type: 'button',
-            class: 'btn btn-ghost btn-sm',
-            onclick: () => {
-              state.configDraft = deepClone(state.configBase);
-              state.configDirty = false;
-              state.configValidation = null;
-              actions.updateNavBadges();
-              actions.rerender();
-              actions.toast('已还原为上次加载的配置', 'ok');
-            },
-          }, '撤销更改') : null,
-          el('button', {
-            type: 'button',
-            class: 'btn btn-secondary btn-sm',
-            disabled: state.configBusy,
-            onclick: () => handleValidateConfig(ctx),
-          }, '校验配置'),
-          el('button', {
-            type: 'button',
-            class: 'btn btn-primary btn-sm',
-            disabled: state.configBusy,
-            onclick: () => handleSaveConfig(ctx),
-          }, state.configBusy ? '保存中…' : '保存配置'),
-        ),
+    el('div', null, titleWithIcon('compass', '研究方向与检索源', 'h1', 'view-title')),
+    renderConfigSaveActions(ctx),
   );
 
-  // Validation feedback banner
-  let validationBanner = null;
-  if (state.configValidation) {
-    const v = state.configValidation;
-    const errs = Array.isArray(v.errors) ? v.errors : (v.error ? [v.error] : []);
-    const warns = Array.isArray(v.warnings) ? v.warnings : [];
-    if (errs.length > 0) {
-      validationBanner = el('div', { class: 'banner banner-err' },
-        el('div', null,
-          el('strong', null, '配置校验未通过：'),
-          el('div', { style: { marginTop: '4px' } }, errs.join('；')),
-        ),
-        el('button', { type: 'button', class: 'btn btn-ghost btn-xs', onclick: () => { state.configValidation = null; actions.rerender(); } }, '关闭'),
-      );
-    } else if (warns.length > 0) {
-      validationBanner = el('div', { class: 'banner banner-warn' },
-        el('div', null,
-          el('strong', null, `校验通过，但有 ${warns.length} 条提示：`),
-          el('ul', { style: { margin: '4px 0 0 18px', padding: 0 } }, warns.map((w) => el('li', null, w))),
-        ),
-        el('button', { type: 'button', class: 'btn btn-ghost btn-xs', onclick: () => { state.configValidation = null; actions.rerender(); } }, '关闭'),
-      );
-    } else {
-      validationBanner = el('div', { class: 'banner banner-ok' },
-        el('span', null, '校验通过：未发现格式或逻辑问题。'),
-        el('button', { type: 'button', class: 'btn btn-ghost btn-xs', onclick: () => { state.configValidation = null; actions.rerender(); } }, '关闭'),
-      );
-    }
-  }
-
   const subtabs = [
-    ['topics', `研究子方向 (${draft.topics.length})`],
-    ['domain', '领域范围 (domain)'],
-    ['sources', `期刊与 RSS (${Object.keys(draft.sources.journals.issns).length})`],
-    ['schedule', '推送频率'],
-    ['secrets', '飞书与密钥'],
-    ['recall', '各源召回统计'],
+    ['topics', 'layers', `研究子方向 (${draft.topics.length})`],
+    ['domain', 'filter', '领域范围'],
+    ['sources', 'book', `期刊与 RSS (${Object.keys(draft.sources.journals.issns).length})`],
+    ['recall', 'chart', '各源召回统计'],
   ];
 
   const subtabBar = el('div', { class: 'config-subtabs', role: 'tablist' },
-    subtabs.map(([id, label]) => el('button', {
+    subtabs.map(([id, ico, label]) => el('button', {
       type: 'button',
       role: 'tab',
       'aria-selected': subtab === id ? 'true' : 'false',
@@ -159,21 +155,79 @@ export function renderConfigView(root, ctx) {
       onclick: () => {
         state.configSubtab = id;
         if (id === 'recall' && !state.runs) actions.loadRuns();
-        if (id === 'secrets' && !state.secrets) actions.loadSecrets();
         actions.rerender();
       },
-    }, label)),
+    }, icon(ico, 14, 'subtab-icon'), el('span', null, label))),
   );
 
   let body;
   if (subtab === 'topics') body = renderTopicsEditor(draft, markDirty, ctx);
   else if (subtab === 'domain') body = renderDomainEditor(draft, markDirty, ctx);
   else if (subtab === 'sources') body = renderSourcesEditor(draft, markDirty, ctx);
-  else if (subtab === 'schedule') body = renderScheduleEditor(draft, markDirty, ctx);
-  else if (subtab === 'secrets') body = renderSecretsEditor(ctx);
   else body = renderRecallStatsPanel(ctx);
 
-  root.replaceChildren(header, subtab === 'secrets' ? null : validationBanner, subtabBar, body);
+  const validationBanner = renderConfigValidationBanner(ctx);
+  root.replaceChildren(...[header, validationBanner, subtabBar, body].filter(Boolean));
+}
+
+// =========================================================================
+// Page 5B: 系统设置（飞书与密钥、推送频率）
+// =========================================================================
+
+export function renderSettingsView(root, ctx) {
+  const { state, actions } = ctx;
+  const subtab = state.settingsSubtab === 'schedule' ? 'schedule' : 'secrets';
+
+  const markDirty = () => {
+    state.configDirty = true;
+    actions.updateNavBadges();
+  };
+
+  const header = el('div', { class: 'view-header' },
+    el('div', null, titleWithIcon('settings', '系统设置', 'h1', 'view-title')),
+    subtab === 'secrets'
+      ? el('div', { class: 'view-actions' },
+          el('button', {
+            type: 'button',
+            class: 'btn btn-secondary btn-sm',
+            disabled: state.loading.secrets || state.loading.secretsCloud,
+            onclick: () => actions.loadSecrets(false, true),
+          }, state.loading.secretsCloud ? '刷新云端状态中…' : '刷新密钥状态'),
+        )
+      : (state.configDraft ? renderConfigSaveActions(ctx) : null),
+  );
+
+  const subtabs = [
+    ['secrets', 'key', '飞书与密钥'],
+    ['schedule', 'clock', '推送频率'],
+  ];
+
+  const subtabBar = el('div', { class: 'config-subtabs', role: 'tablist' },
+    subtabs.map(([id, ico, label]) => el('button', {
+      type: 'button',
+      role: 'tab',
+      'aria-selected': subtab === id ? 'true' : 'false',
+      class: `subtab-btn${subtab === id ? ' is-active' : ''}`,
+      onclick: () => {
+        state.settingsSubtab = id;
+        if (id === 'secrets' && !state.secrets) actions.loadSecrets();
+        if (id === 'schedule' && !state.configDraft) actions.loadConfig();
+        actions.rerender();
+      },
+    }, icon(ico, 14, 'subtab-icon'), el('span', null, label))),
+  );
+
+  let body;
+  if (subtab === 'secrets') {
+    body = renderSecretsEditor(ctx);
+  } else if (!state.configDraft) {
+    body = el('section', { class: 'panel' }, el('p', { class: 'meta-muted' }, '正在加载推送周期配置…'));
+  } else {
+    body = renderScheduleEditor(ensureConfigSlices(state.configDraft), markDirty, ctx);
+  }
+
+  const validationBanner = subtab === 'schedule' ? renderConfigValidationBanner(ctx) : null;
+  root.replaceChildren(...[header, validationBanner, subtabBar, body].filter(Boolean));
 }
 
 function renderTopicsEditor(draft, markDirty, ctx) {
@@ -1110,6 +1164,7 @@ function renderSecretsEditor(ctx) {
   const ghHasFeishu = Boolean(ghSecrets && ghSecrets.has('FEISHU_WEBHOOK'));
   const ghHasFeishuSecret = Boolean(ghSecrets && ghSecrets.has('FEISHU_SECRET'));
   const ghHasLlm = Boolean(ghSecrets && ghSecrets.has('LLM_API_KEY'));
+  const checkingCloud = Boolean(state.loading.secretsCloud && !data.github_checked);
 
   const feishuStatusBadge = () => {
     if (ready.feishu_webhook && ghHasFeishu) return el('span', { class: 'badge badge-ok' }, '本机 + 云端均已配置');
@@ -1119,6 +1174,7 @@ function renderSecretsEditor(ctx) {
     if (ghHasFeishu) {
       return el('span', { class: 'badge badge-ok' }, ghHasFeishuSecret ? '云端已配置（含签名，本机未填）' : '云端已配置（本机未填）');
     }
+    if (checkingCloud) return el('span', { class: 'badge' }, '正在检查云端状态…');
     return el('span', { class: 'badge badge-warn' }, '未配置（下方填写）');
   };
 
@@ -1126,6 +1182,7 @@ function renderSecretsEditor(ctx) {
     if (ready.llm_api_key && ghHasLlm) return el('span', { class: 'badge badge-ok' }, '本机 + 云端均已配置');
     if (ready.llm_api_key) return el('span', { class: 'badge badge-ok' }, '本机已配置');
     if (ghHasLlm) return el('span', { class: 'badge badge-ok' }, '云端已配置（本机未填）');
+    if (checkingCloud) return el('span', { class: 'badge' }, '正在检查云端状态…');
     return el('span', { class: 'badge' }, '未配置（将用启发式打分）');
   };
 
@@ -1133,7 +1190,7 @@ function renderSecretsEditor(ctx) {
   const readinessPanel = el('section', { class: 'panel' },
     el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
       el('div', null,
-        el('h2', { class: 'panel-title' }, '环境与前置检查'),
+        titleWithIcon('shield', '环境与前置检查'),
         el('p', { class: 'panel-desc' },
           `当前系统：${ready.os || '未知'} · Python ${ready.python || '未知'} · 本机密钥仅存于 .env（已忽略，绝不提交到 Git）`),
       ),
@@ -1153,7 +1210,9 @@ function renderSecretsEditor(ctx) {
       ),
       el('div', { class: 'readiness-item' },
         el('strong', null, 'GitHub CLI (gh)'),
-        readyBadge(ready.gh_authed, '已登录（可同步云端）', ready.gh_installed ? '未登录（纯本地可忽略）' : '未安装（纯本地可忽略）'),
+        checkingCloud
+          ? el('span', { class: 'badge' }, '检查登录状态中…')
+          : readyBadge(ready.gh_authed, '已登录（可同步云端）', ready.gh_installed ? '未登录（纯本地可忽略）' : '未安装（纯本地可忽略）'),
       ),
     ),
     el('p', { class: 'ops-hint', style: { margin: '10px 0 0' } },
@@ -1166,7 +1225,7 @@ function renderSecretsEditor(ctx) {
   const feishuPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
     el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
       el('div', null,
-        el('h2', { class: 'panel-title' }, '飞书自定义机器人（推送论文卡片）'),
+        titleWithIcon('bell', '飞书自定义机器人（推送论文卡片）'),
         el('p', { class: 'panel-desc' }, '配置后即可在本地正式推送、开启本机定时，或一键同步到 GitHub 云端定时推送。'),
       ),
       extLink(FEISHU_DOC_URL, '飞书官方文档'),
@@ -1236,7 +1295,7 @@ function renderSecretsEditor(ctx) {
   const llmPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
     el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
       el('div', null,
-        el('h2', { class: 'panel-title' }, 'LLM 大模型（精审打分与中文摘要，推荐 DeepSeek）'),
+        titleWithIcon('sparkles', 'LLM 大模型（精审打分与中文摘要，推荐 DeepSeek）'),
         el('p', { class: 'panel-desc' }, '配置后可生成高质量中文 TL;DR 与推荐理由；不配置也能运行（自动退回启发式打分）。'),
       ),
       el('div', { class: 'view-actions' },
@@ -1291,7 +1350,7 @@ function renderSecretsEditor(ctx) {
   const optionalPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
     el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
       el('div', null,
-        el('h2', { class: 'panel-title' }, '嵌入模型与学术数据源 API（均可选）'),
+        titleWithIcon('database', '嵌入模型与学术数据源 API（均可选）'),
         el('p', { class: 'panel-desc' }, '不填也能正常运行；填写后可提升语义预筛精度、提高限速配额与开放获取 PDF 命中率。'),
       ),
     ),
@@ -1370,7 +1429,7 @@ function renderSecretsEditor(ctx) {
   const actionPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
     el('div', { class: 'cloud-head' },
       el('div', null,
-        el('h2', { class: 'panel-title' }, '保存与云端同步'),
+        titleWithIcon('cloud', '保存与云端同步'),
         el('p', { class: 'panel-desc' },
           data.github_repository
             ? `已连接 GitHub 仓库 ${data.github_repository}（云端已有 ${data.github_secrets ? data.github_secrets.length : 0} 项 Secrets）`
@@ -1603,7 +1662,7 @@ function renderCloudCI(ctx) {
   return el('section', { class: 'panel cloud-panel', 'aria-labelledby': 'cloud-title' },
     el('div', { class: 'cloud-head' },
       el('div', { class: 'cloud-title' },
-        el('h2', { id: 'cloud-title', class: 'panel-title' }, '云端推送'),
+        el('h2', { id: 'cloud-title', class: 'panel-title title-with-icon' }, icon('cloud', 16, 'title-icon'), el('span', null, '云端推送')),
         el('span', { class: `badge ${enabled && !error ? 'badge-ok' : ''}` },
           error ? '状态未知' : ci ? labels[ci.state] || ci.state : '读取中…'),
       ),
@@ -1706,19 +1765,16 @@ export function renderOpsView(root, ctx) {
   const latestRunOrGitJobs = jobs.filter((j) => ['run', 'eval', 'git_pull', 'git_sync', 'schedule', 'github_ci', 'github_secrets'].includes(j.kind)).slice(0, 5);
 
   const header = el('div', { class: 'view-header' },
-    el('div', null,
-      el('h1', { class: 'view-title' }, '运行与同步'),
-    ),
+    el('div', null, titleWithIcon('play', '运行与同步', 'h1', 'view-title')),
     el('div', { class: 'view-actions' },
       el('button', {
         type: 'button',
         class: 'btn btn-secondary btn-sm',
         onclick: () => {
-          state.configSubtab = 'secrets';
-          actions.navigate('config');
-          if (!state.secrets) actions.loadSecrets();
+          state.settingsSubtab = 'secrets';
+          actions.navigate('settings');
         },
-      }, '配置飞书与大模型密钥'),
+      }, icon('key', 14, 'subtab-icon'), el('span', null, '飞书与密钥设置')),
       el('button', {
         type: 'button',
         class: 'btn btn-secondary btn-sm',
@@ -1748,7 +1804,7 @@ export function renderOpsView(root, ctx) {
     el('section', { class: 'panel' },
       el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
         el('div', null,
-          el('h2', { class: 'panel-title' }, '本地仓库与连接'),
+          titleWithIcon('git', '本地仓库与连接'),
         ),
       ),
       el('p', { class: 'ops-hint' },
@@ -1799,7 +1855,7 @@ export function renderOpsView(root, ctx) {
     el('section', { class: 'panel' },
       el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
         el('div', null,
-          el('h2', { class: 'panel-title' }, '本地运行'),
+          titleWithIcon('play', '本地运行'),
           el('p', { class: 'panel-desc' }, `本机定时推送：${schedEnabled ? '已开启' : '未开启'}`),
         ),
       ),
@@ -1850,7 +1906,7 @@ export function renderOpsView(root, ctx) {
     el('section', { class: 'panel' },
       el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
         el('div', null,
-          el('h2', { class: 'panel-title' }, '配置自检'),
+          titleWithIcon('shield', '配置自检'),
         ),
         el('button', {
           type: 'button',
@@ -1980,7 +2036,7 @@ export function renderOpsView(root, ctx) {
         ),
   );
 
-  root.replaceChildren(header, renderCloudCI(ctx), controlsGrid, jobsPanel, runsPanel);
+  root.replaceChildren(...[header, renderCloudCI(ctx), controlsGrid, jobsPanel, runsPanel].filter(Boolean));
 }
 
 async function handleTriggerRun(dryRun, ctx) {

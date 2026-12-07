@@ -1315,6 +1315,27 @@ button {
 .ops-form .field { margin: 0; }
 .ops-form .btn { justify-self: start; }
 
+.nav-icon, .subtab-icon, .title-icon {
+  flex-shrink: 0;
+  opacity: 0.82;
+}
+.nav-tab[aria-selected="true"] .nav-icon,
+.subtab-btn.is-active .subtab-icon,
+.title-icon {
+  color: var(--accent);
+  opacity: 1;
+}
+.title-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.subtab-btn, .view-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .readiness-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));

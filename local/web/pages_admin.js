@@ -1320,17 +1320,18 @@ export function renderOpsView(root, ctx) {
       el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
         el('div', null,
           el('h2', { class: 'panel-title' }, '本地运行'),
-          el('p', { class: 'panel-desc' }, `定时备选 ${schedEnabled ? '已开启' : '未开启'}`),
+          el('p', { class: 'panel-desc' }, `本机定时兜底：${schedEnabled ? '已开启' : '未开启'}`),
         ),
       ),
+      el('p', { class: 'ops-hint' }, '在当前电脑上直接执行抓取与打分（不依赖 GitHub 云端）。'),
       el('div', { class: 'field', style: { marginBottom: '10px' } },
-        el('label', { class: 'field-label', for: 'ops-run-days' }, '回溯天数（选填）'),
+        el('label', { class: 'field-label', for: 'ops-run-days' }, '抓取最近几天（选填）'),
         el('input', {
           id: 'ops-run-days',
           type: 'number',
           min: '1',
           class: 'input input-sm num',
-          placeholder: '例如 3',
+          placeholder: '留空用默认，例如填 3 表示近 3 天',
           value: state.opsRunDays || '',
           oninput: (e) => { state.opsRunDays = e.target.value; },
         }),
@@ -1343,7 +1344,7 @@ export function renderOpsView(root, ctx) {
             style: { flex: 1 },
             title: '只抓取和评分，不推送到飞书也不写入历史',
             onclick: () => handleTriggerRun(true, ctx),
-          }, '试运行'),
+          }, '试运行（不发飞书）'),
           el('button', {
             type: 'button',
             class: 'btn btn-primary',
@@ -1359,23 +1360,27 @@ export function renderOpsView(root, ctx) {
           type: 'button',
           class: schedEnabled ? 'btn btn-danger' : 'btn btn-secondary',
           onclick: () => handleToggleSchedule(!schedEnabled, ctx),
-        }, schedEnabled ? '关闭本机定时备选' : '开启本机定时备选'),
+        }, schedEnabled ? '关闭本机定时兜底' : '开启本机定时兜底'),
+        el('p', { class: 'ops-hint', style: { margin: '2px 0 0' } },
+          '定时兜底：若云端到点超过 90 分钟仍未成功推送，由本机自动补发一次（仅电脑开机时生效）。'),
       ),
     ),
 
-    // Card 3: 回归测试自检
+    // Card 3: 配置自检
     el('section', { class: 'panel' },
       el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
         el('div', null,
-          el('h2', { class: 'panel-title' }, '配置回归'),
+          el('h2', { class: 'panel-title' }, '配置自检'),
         ),
       ),
+      el('p', { class: 'ops-hint' },
+        '用内置的 6 篇样例离线验证过滤与去重规则，改完「方向与配置」后点一次可防误杀或漏放（不联网、不耗费额度）。'),
       el('button', {
         type: 'button',
         class: 'btn btn-primary',
         style: { width: '100%', marginBottom: '10px' },
         onclick: () => handleTriggerEval(ctx),
-      }, '运行回归测试'),
+      }, '运行规则自检'),
       latestEvalJob
         ? el('div', { style: { fontSize: '12.5px' } },
             el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' } },
@@ -1395,7 +1400,7 @@ export function renderOpsView(root, ctx) {
             ) : null,
             latestEvalJob.error ? el('div', { style: { color: 'var(--err)', marginTop: '4px' } }, latestEvalJob.error) : null,
           )
-        : el('p', { class: 'meta-muted' }, '尚无回归测试执行记录。'),
+        : el('p', { class: 'meta-muted' }, '尚无自检记录。'),
     ),
   );
 

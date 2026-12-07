@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_domain_and_unicode_dedup():
-    cfg = yaml.safe_load((ROOT / "config.yaml").read_text())
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
     assert in_domain(Paper("Off-road ground vehicles", "Compared with legged and quadruped baselines."), cfg["domain"])
     assert not in_domain(Paper("Quadruped control using MPC", "A quadruped controller."), cfg["domain"])
     assert in_domain(Paper("Quadruped locomotion"), {"strong_in": ["quadruped"], "exclude": []})

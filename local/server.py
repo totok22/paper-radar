@@ -796,18 +796,33 @@ class Handler(BaseHTTPRequestHandler):
         raise ApiError(404, "操作不存在")
 
 
-def create_server(config_path, port=PORT):
-    server = ThreadingHTTPServer((HOST, port), Handler)
-    try:
-        server.app = Console(config_path)
-    except Exception:
-        server.server_close()
-        raise
-    return server
+def preferred_port():
+    raw = os.environ.get("PAPER_RADAR_PORT", "").strip()
+    return int(raw) if raw.isdigit() else PORT
 
 
-def serve(config_path):
-    with create_server(config_path) as server:
+def create_server(config_path, port=None):
+    port = preferred_port() if port is None else port
+    last_error = None
+    for candidate in range(port, port + 1000):
+        try:
+            server = ThreadingHTTPServer((HOST, candidate), Handler)
+        except OSError as exc:
+            last_error = exc
+            continue
+        if candidate != port:
+            LOG.warning("端口 %s 不可用（%s），已改用 %s", port, last_error, candidate)
+        try:
+            server.app = Console(config_path)
+        except Exception:
+            server.server_close()
+            raise
+        return server
+    raise OSError(f"{HOST} 从 {port} 起的 1000 个端口均无法绑定：{last_error}")
+
+
+def serve(config_path, port=None):
+    with create_server(config_path, port) as server:
         background = Thread(target=server.app.background, daemon=True)
         background.start()
         LOG.info("本机控制台 http://%s:%s", HOST, server.server_port)

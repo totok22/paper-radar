@@ -6,43 +6,58 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
 from contextlib import closing
+from copy import copy
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, RLock, Thread
 from urllib.parse import parse_qs, quote, unquote, urlsplit
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from croniter import croniter
 
+from paper_radar.adhoc import normalize_adhoc_params, run_adhoc_search
 from paper_radar.config import load_config
 from paper_radar.git_state import GitError, GitState, proxy_setting
 from paper_radar.institution import access_buttons
+from paper_radar.interests.base import topic_profile_summary
 from paper_radar.sources.citations import refresh, watch_entries
 from paper_radar.state import atomic_write, file_lock, format_state, read_state
-from paper_radar.store import DEFAULT_STATE_DB, Store, now
+from paper_radar.store import DEFAULT_STATE_DB, INBOX_STATES, Store, now
 from paper_radar.validate import ConfigError, validate_domain_schedule
 
 from . import bib_export, zotero_sync
+from .adhoc_store import AdhocStore
 from .config_edit import ConfigEditor
+from .download_providers import provider_statuses
 from .eval_runner import evaluate
 from .fetch_pdf import Fetcher, from_history, resolve_target
 from .jobs import ACTIVE, Jobs
-from .github_ci import GitHubCI
+from .github_ci import GitHubCI, list_gh_accounts
 from .secrets_store import SPEC_BY_KEY, SecretsStore, environment_readiness
+from .workspaces import WorkspaceRegistry
 
 HOST, PORT = "127.0.0.1", 8765
 WEB = Path(__file__).resolve().parent / "web"
 STATIC = {
     "index.html", "styles.css", "app.js", "api.js",
-    "pages_papers.js", "pages_workspace.js", "pages_admin.js",
+    "pages_papers.js", "pages_workspace.js", "pages_admin.js", "pages_adhoc.js",
     "feishu-guide-1.png", "feishu-guide-2.png",
 }
 LOG = logging.getLogger("paper_radar.console")
+NOTIFY_MODES = ("auto", "feishu", "none")
+FEEDBACK_SCOPES = ("shared", "personal")
+PREFERENCE_VALUES = {
+    "inbox_density": ("comfortable", "compact"),
+    "feedback_scope": FEEDBACK_SCOPES,
+    "default_notify": NOTIFY_MODES,
+}
 
 
 class ApiError(Exception):
@@ -59,19 +74,70 @@ def _array(value, name, *, maximum=100):
 
 class Console:
     def __init__(self, config_path):
-        self.config_path = Path(config_path).resolve()
-        self.root = self.config_path.parent
-        with self.store() as store:
-            self.cache = store.cache_dir.resolve()
-            self.data = store.data_dir.resolve()
-            self.state_lock = store.lock_path.resolve()
+        self.workspace_lock = RLock()
+        self._job_queues = {}
+        self._download_locks = {}
+        self._load_workspace(Path(config_path).expanduser().resolve())
+        self.workspaces = WorkspaceRegistry(self.config_path)
+        self.stop = Event()
+
+    def _load_workspace(self, config_path):
+        root = config_path.parent
+        cfg = load_config(config_path, check=False)
+        with closing(Store(root / cfg.get("state_db", DEFAULT_STATE_DB))) as store:
+            cache = store.cache_dir.resolve()
+            data = store.data_dir.resolve()
+            state_lock = store.lock_path.resolve()
+        jobs = self._job_queues.get(cache)
+        if jobs is None:
+            jobs = self._job_queues[cache] = Jobs(cache / "jobs.json")
+        self.config_path, self.root = config_path, root
+        self.cache, self.data, self.state_lock = cache, data, state_lock
         self.settings = self.cache / "console.json"
         self.local_lock = self.cache / "console.lock"
         self.editor = ConfigEditor(self.config_path, self.state_lock)
         self.secrets = SecretsStore(self.root)
+        self.adhoc = AdhocStore(self.cache, self.local_lock)
         self._gh_cache = {"at": 0.0, "data": None}
-        self.jobs = Jobs(self.cache / "jobs.json")
-        self.stop = Event()
+        self.jobs = jobs
+        self.download_lock = self._download_locks.setdefault(cache, RLock())
+
+    def snapshot(self):
+        # Keep requests and queued jobs on the workspace that accepted them.
+        workspace = copy(self)
+        workspace.workspaces = copy(self.workspaces)
+        return workspace
+
+    def close(self):
+        for jobs in self._job_queues.values():
+            jobs.close()
+
+    def workspace_list(self):
+        entries = self.workspaces.list()
+        return {"active_id": next((entry["id"] for entry in entries if entry["is_active"]), None),
+                "workspaces": entries}
+
+    def add_workspace(self, body):
+        initialize = body.get("initialize", False)
+        if not isinstance(initialize, bool):
+            raise ConfigError("initialize 须为布尔值")
+        entry = self.workspaces.add(body.get("name"), body.get("config_path"), mode=body.get("mode", "local"),
+                                    description=body.get("description", ""), initialize=initialize)
+        return {"workspace": entry, "workspaces": self.workspaces.list()}
+
+    def switch_workspace(self, workspace_id: str) -> dict:
+        if not isinstance(workspace_id, str) or not workspace_id.strip():
+            raise ConfigError("请选择工作区")
+        with self.workspace_lock:
+            entry = self.workspaces.get(workspace_id)
+            config_path = Path(entry["config_path"])
+            self._load_workspace(config_path)
+            self.workspaces.current_config_path = config_path
+            return {"active": {**entry, "is_active": True}, "workspaces": self.workspaces.list()}
+
+    def remove_workspace(self, workspace_id):
+        entry = self.workspaces.remove(workspace_id)
+        return {"workspace": entry, "workspaces": self.workspaces.list()}
 
     @property
     def git(self):
@@ -84,7 +150,22 @@ class Console:
         return self.git.proxy
 
     def github_status(self):
-        return GitHubCI(self.git).status()
+        return self.github_ci().status()
+
+    def github_ci(self) -> GitHubCI:
+        return GitHubCI(self.git, gh_user=self.options().get("github_account") or None)
+
+    def github_accounts(self):
+        return {**list_gh_accounts(self.git), "bound": self.options().get("github_account") or ""}
+
+    def bind_github_account(self, body):
+        user = body.get("user")
+        if not isinstance(user, str):
+            raise ConfigError("user 须为字符串")
+        user = user.strip()
+        self.option("github_account", user)
+        self._gh_cache = {"at": 0.0, "data": None}
+        return {"bound": user}
 
     def github_job(self, body):
         action = body.get("action")
@@ -97,9 +178,10 @@ class Console:
             cron = " ".join(cron.split())
             validate_domain_schedule({"schedule": {"cron": cron}})
 
+        workspace = copy(self)
+
         def work(log):
-            git = self.git
-            ci = GitHubCI(git)
+            ci = workspace.github_ci()
             log(f"云端工作流 {ci.repo}/daily.yml")
             if action == "dispatch":
                 return ci.dispatch()
@@ -108,7 +190,7 @@ class Console:
             status = ci.status()
             if status["cron"] != [body.get("previous")]:
                 raise GitError("云端周期已变化，请刷新后再保存")
-            return git.publish_schedule(ci.remote, status["branch"], cron, body["previous"])
+            return ci.git.publish_schedule(ci.remote, status["branch"], cron, body["previous"])
 
         return self.jobs.submit("github_ci", work, token=action)
 
@@ -129,19 +211,22 @@ class Console:
                 data["github_repository"] = cached["github_repository"]
                 data["github_checked"] = True
             else:
-                full_ready = environment_readiness(self.root, self.secrets, self.git, check_gh_auth=True)
-                readiness["gh_authed"] = full_ready["gh_authed"]
+                bound = bool(self.options().get("github_account"))
+                if not bound:
+                    full_ready = environment_readiness(self.root, self.secrets, self.git, check_gh_auth=True)
+                    readiness["gh_authed"] = full_ready["gh_authed"]
                 gh_list = None
                 gh_err = None
                 gh_repo = None
-                if readiness["gh_authed"]:
+                if bound or readiness["gh_authed"]:
                     try:
-                        ci = GitHubCI(self.git)
+                        ci = self.github_ci()
                         gh_list = ci.list_secrets()
                         gh_repo = ci.repo
+                        readiness["gh_authed"] = True
                     except (GitError, OSError, subprocess.SubprocessError) as exc:
                         gh_err = str(exc)
-                self._gh_cache = {
+                self._gh_cache.update({
                     "at": now_mono,
                     "data": {
                         "gh_authed": readiness["gh_authed"],
@@ -149,7 +234,7 @@ class Console:
                         "github_secrets_error": gh_err,
                         "github_repository": gh_repo,
                     },
-                }
+                })
                 data["github_secrets"] = gh_list
                 data["github_secrets_error"] = gh_err
                 if gh_repo:
@@ -185,8 +270,10 @@ class Console:
         if not pairs:
             raise ConfigError("本机还没有已保存的密钥可同步，请先填写并保存")
 
+        workspace = copy(self)
+
         def work(log):
-            ci = GitHubCI(self.git)
+            ci = workspace.github_ci()
             log(f"正在向 {ci.repo} 同步 {len(pairs)} 项 GitHub Actions Secrets")
             result = ci.set_secrets(pairs)
             log("已同步：" + "、".join(result["synced"]))
@@ -242,6 +329,24 @@ class Console:
             settings[key] = value
             atomic_write(self.settings, format_state(self.settings.name, settings))
 
+    def preferences(self, body=None):
+        if body is not None:
+            for name, values in PREFERENCE_VALUES.items():
+                if name in body and body[name] not in values:
+                    raise ConfigError(f"{name} 须为 {'、'.join(values)} 之一")
+            if "actor_name" in body and not isinstance(body["actor_name"], str):
+                raise ConfigError("actor_name 须为字符串")
+            with file_lock(self.local_lock):
+                opts = self.options()
+                opts.update({key: body[key] for key in PREFERENCE_VALUES if key in body})
+                if "actor_name" in body:
+                    opts["actor_name"] = body["actor_name"].strip()
+                atomic_write(self.settings, format_state(self.settings.name, opts))
+        else:
+            opts = self.options()
+        return {**{key: opts.get(key, values[0]) for key, values in PREFERENCE_VALUES.items()},
+                "actor_name": opts.get("actor_name") or ""}
+
     def fetcher(self, store):
         cfg = self.config()
         output = (cfg.get("local_downloads") or {}).get("dir")
@@ -249,32 +354,53 @@ class Console:
         return Fetcher(cfg, store, output)
 
     def overview(self):
+        opts = self.options()
+        read = read_state(self.cache / "read.json")
+        counts = dict(active=0, archived=0, unread=0, downloaded=0)
         with self.store() as store:
             runs = store.runs()
+            for row in store.recent_pushed(None):
+                state = row.get("inbox_state", "active")
+                if state == "active":
+                    counts["active"] += 1
+                    counts["unread"] += not read.get(row["key"])
+                elif state == "archived":
+                    counts["archived"] += 1
+            counts["downloaded"] = len(self.fetcher(store).list_downloaded())
         try:
             status = self.git.status()
         except (OSError, subprocess.SubprocessError, GitError):
             status = {}
-        opts = self.options()
+        workspace = next((entry for entry in self.workspaces.list() if entry["is_active"]), None)
         return {**status, "last_run": runs[0] if runs else None,
                 "manifest_at": read_state(self.data / "zotero_manifest.json").get("generated_at"),
                 "active_jobs": sum(row["status"] in ACTIVE for row in self.jobs.list()),
                 "local_schedule": bool(opts.get("local_schedule")),
                 "auto_pull": bool(opts.get("auto_pull", True)),
-                "pull_at": opts.get("pull_at")}
+                "pull_at": opts.get("pull_at"), "workspace": workspace,
+                "mode": "hybrid" if self._auto_pull(opts) else "local",
+                "feishu_configured": bool((self.config().get("feishu") or {}).get("webhook")),
+                "github_account": opts.get("github_account") or "", "counts": counts}
+
+    def _auto_pull(self, options):
+        return bool(options.get("auto_pull", True)) and (self.root / ".git").exists()
 
     def papers(self, query):
+        inbox_state = query.get("inbox_state", ["all"])[0]
+        if inbox_state not in INBOX_STATES | {"all"}:
+            raise ConfigError("inbox_state 须为 active、archived、hidden 或 all")
         with self.store() as store:
             fetcher = self.fetcher(store)
             downloads = fetcher.indexed()
             read = read_state(self.cache / "read.json")
-            feedback = {r["key"]: r["label"] for r in store.feedback_rows()}
+            feedback = {r["key"]: r for r in store.feedback_rows()}
             versions = store.versions()
             cfg = self.config()
             dirs = {topic["id"]: topic["direction"] for topic in cfg.get("topics") or []}
             result = []
-            for row in store.recent_pushed(None):
+            for row in store.recent_pushed(None, inbox_state=inbox_state):
                 key = row["key"]
+                rating = feedback.get(key, {})
                 payload = dict(row.get("payload") or {})
                 payload.setdefault("access_buttons", (payload.get("signals") or {}).get("access") or [])
                 if not payload["access_buttons"] and not payload.get("pdf_url") and row.get("doi"):
@@ -284,7 +410,10 @@ class Console:
                 pushed_date = datetime.fromisoformat(row["pushed_at"]).astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
                 item = {**row, "pushed_date": pushed_date, "direction": row.get("direction") or dirs.get(row["topic"], ""),
                         "payload": payload, "downloaded": bool(key in downloads and fetcher.path_for(key)),
-                        "feedback": feedback.get(key, 0), "read": bool(read.get(key)),
+                        "feedback": rating.get("label", 0), "read": bool(read.get(key)),
+                        "inbox_state": row.get("inbox_state", "active"),
+                        "dedup_cleared": bool(row.get("dedup_cleared")), "delivery": row.get("delivery", "feishu"),
+                        "feedback_reason": rating.get("reason", ""), "feedback_scope": rating.get("scope", "shared"),
                         "version": versions.get(row.get("arxiv_id"))}
                 text = " ".join(str(item.get(k) or "") for k in ("key", "title", "abstract", "authors", "doi", "venue"))
                 if any(query.get(k) and query[k][0] != item.get(k) for k in ("direction", "topic")):
@@ -295,6 +424,17 @@ class Console:
                     continue
                 result.append(item)
         return {"papers": result}
+
+    def update_paper_state(self, body):
+        keys = _array(body.get("keys"), "论文 key", maximum=500)
+        state, cleared = body.get("inbox_state"), body.get("dedup_cleared")
+        if "inbox_state" in body and (not isinstance(state, str) or state not in INBOX_STATES):
+            raise ConfigError("inbox_state 须为 active、archived 或 hidden")
+        if "dedup_cleared" in body and not isinstance(cleared, bool):
+            raise ConfigError("dedup_cleared 须为布尔值")
+        with self.store() as store:
+            rows = store.update_paper_state(keys, inbox_state=state, dedup_cleared=cleared)
+        return {"updated": len(rows), "papers": rows}
 
     def paper_rows(self, store, keys):
         rows = {row["key"]: row for row in store.recent_pushed(None)}
@@ -318,10 +458,21 @@ class Console:
         key, label = body.get("key"), body.get("label")
         if not isinstance(key, str) or type(label) is not int or label not in {-1, 0, 1}:
             raise ConfigError("反馈须提供论文 key 与 −1、0 或 1")
+        reason = body.get("reason", "")
+        actor = body.get("actor", self.options().get("actor_name") or "")
+        scope = body.get("scope", "shared")
+        if not isinstance(reason, str) or not isinstance(actor, str) or scope not in FEEDBACK_SCOPES:
+            raise ConfigError("reason 与 actor 须为字符串，scope 须为 shared 或 personal")
         with self.store() as store:
             row = self.paper_rows(store, [key])[0]
-            store.add_feedback(key, label, row.get("topic", ""), row["title"], row.get("s2_ref"))
+            store.add_feedback(key, label, row.get("topic", ""), row["title"], row.get("s2_ref"),
+                               reason=reason, actor=actor, scope=scope)
         return {"key": key, "label": label}
+
+    def clear_feedback(self, key):
+        with self.store() as store:
+            store.clear_feedback(key)
+        return {"key": key, "label": 0}
 
     def mark_read(self, body):
         key, read = body.get("key"), body.get("read")
@@ -361,12 +512,14 @@ class Console:
         if key is not None and not isinstance(key, str):
             raise ConfigError("论文标识无效")
 
+        workspace = copy(self)
+
         def work(log):
             log("核对预印本、正式版和引用来源")
-            cfg = self.config()
+            cfg = workspace.config()
             # A manual refresh covers recent months, independently of daily recall dates.
             cfg["lookback_days"] = int((cfg.get("watchlist") or {}).get("manual_days", 180))
-            with self.store() as store:
+            with workspace.store() as store:
                 papers, versions = refresh(cfg, store, key=key)
                 return {"citations": len(papers), "versions": versions}
 
@@ -374,62 +527,227 @@ class Console:
 
     def zotero_tree(self):
         cfg = self.config().get("zotero") or {}
-        collections, items = zotero_sync.read_library(cfg)
-        return {"collections": zotero_sync.collection_tree(collections, items),
-                "options": self.options().get("zotero", {}),
-                "manifest_at": read_state(self.data / "zotero_manifest.json").get("generated_at")}
+        result = {"collections": [], "options": self.options().get("zotero", {}),
+                  "manifest_at": read_state(self.data / "zotero_manifest.json").get("generated_at"),
+                  "web_api": {"enabled": bool(cfg.get("enabled")),
+                              "configured": self._zotero_web_configured(cfg),
+                              "dedup_enabled": bool(cfg.get("dedup_enabled", True))}}
+        try:
+            collections, items = zotero_sync.read_library(cfg)
+            result["collections"] = zotero_sync.collection_tree(collections, items)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+            result["local_error"] = str(exc)[:600]
+        return result
+
+    @staticmethod
+    def _zotero_web_configured(zcfg):
+        return bool(zcfg.get("library_id") and zcfg.get("api_key"))
+
+    def interests_profile(self):
+        cfg = self.config()
+        with self.store() as store:
+            return {"topics": topic_profile_summary(cfg, store), "interests": cfg.get("interests") or {},
+                    "zotero_web_configured": self._zotero_web_configured(cfg.get("zotero") or {})}
 
     def sync_zotero(self, body):
+        fields = ("exclude", "dedup_exclude", "collection_topics", "negative_collection_topics", "collection_roles",
+                  "auto_sync_minutes")
         options = self.options().get("zotero", {}) | {k: body[k] for k in
-                   ("exclude", "collection_topics", "auto_sync_minutes") if k in body}
-        exclude = _array(options.get("exclude", []), "排除规则", maximum=2000)
-        mapping = options.get("collection_topics") or {}
+                   fields if k in body}
+        options = {field: options[field] for field in fields if field in options}
+        options["exclude"] = _array(options.get("exclude", []), "排除规则", maximum=2000)
+        if "dedup_exclude" in options:
+            options["dedup_exclude"] = _array(options["dedup_exclude"], "去重排除规则", maximum=2000)
+        options.setdefault("collection_topics", {})
         minutes = options.get("auto_sync_minutes", 0)
         topics = {topic["id"] for topic in self.config().get("topics") or []}
-        if not isinstance(mapping, dict) or any(not isinstance(v, str) or v not in topics for v in mapping.values()):
-            raise ConfigError("Zotero 映射须指向现有子方向")
+        for field in ("collection_topics", "negative_collection_topics"):
+            if field not in options:
+                continue
+            mapping = options[field]
+            if field == "collection_topics" and not mapping:
+                mapping = options[field] = {}
+            if not isinstance(mapping, dict) or any(not isinstance(v, str) or v not in topics for v in mapping.values()):
+                raise ConfigError(f"Zotero {field} 映射须指向现有子方向")
+        if "collection_roles" in options:
+            roles = options["collection_roles"]
+            if not isinstance(roles, dict):
+                raise ConfigError("collection_roles 须为映射")
+            for role in roles.values():
+                if not isinstance(role, dict) or ("dedup" in role and not isinstance(role["dedup"], bool)):
+                    raise ConfigError("Zotero 分类角色格式无效")
+                kind, topic = role.get("role", "none"), role.get("topic", "")
+                if (kind not in ("none", "positive", "negative") or not isinstance(topic, str)
+                        or ((topic or kind in ("positive", "negative")) and topic not in topics)):
+                    raise ConfigError("Zotero 兴趣分类角色须指向现有子方向")
         if type(minutes) is not int or not 0 <= minutes <= 10080:
             raise ConfigError("自动刷新间隔须为 0–10080 分钟")
-        options = {"exclude": exclude, "collection_topics": mapping, "auto_sync_minutes": minutes}
+        options["auto_sync_minutes"] = minutes
         if body:
             self.option("zotero", options)
 
+        workspace = copy(self)
+
         def work(log):
             log("读取本机 Zotero 并生成脱敏清单")
-            cfg = self.config().get("zotero") or {}
-            with file_lock(self.state_lock):
-                manifest = zotero_sync.sync(cfg, self.data / "zotero_manifest.json", options)
-            self.option("zotero_checked_at", now())
+            cfg = workspace.config().get("zotero") or {}
+            with file_lock(workspace.state_lock):
+                manifest = zotero_sync.sync(cfg, workspace.data / "zotero_manifest.json", options)
+            workspace.option("zotero_checked_at", now())
             return {"records": len(manifest["records"]), "topics": len(manifest["seeds"]),
                     "manifest_at": manifest["generated_at"]}
 
         return self.jobs.submit("zotero_sync", work, token=json.dumps(options, sort_keys=True))
 
+    def adhoc_search(self, body):
+        normalize_adhoc_params(body)
+        search_id = uuid4().hex[:12]
+        workspace = copy(self)
+
+        def work(log):
+            cfg = workspace.config()
+            with workspace.store() as store:
+                result = run_adhoc_search(cfg, body, store=store, log=log)
+            workspace.adhoc.save(search_id, result)
+            return {"search_id": search_id}
+
+        return self.jobs.submit("adhoc_search", work)
+
+    def adhoc_record(self, search_id):
+        if (record := self.adhoc.get(search_id)) is None:
+            raise ApiError(404, "找不到主动检索记录")
+        return record
+
+    def delete_adhoc(self, search_id):
+        if not self.adhoc.delete(search_id):
+            raise ApiError(404, "找不到主动检索记录")
+        return {"id": search_id, "deleted": True}
+
+    def adhoc_to_inbox(self, search_id, body):
+        record = self.adhoc_record(search_id)
+        keys = _array(body["keys"], "论文 key", maximum=50) if "keys" in body else None
+        papers = self.adhoc.papers_as_push_rows(record, keys)
+        with self.store() as store:
+            store.mark_pushed(papers, delivery="adhoc")
+        return {"added": len(papers)}
+
+    def adhoc_save_topic(self, search_id, body):
+        draft = self.adhoc.paper_to_topic_draft(self.adhoc_record(search_id))
+        for key in ("id", "direction", "name"):
+            if key in body:
+                if not isinstance(body[key], str) or not body[key].strip():
+                    raise ConfigError(f"{key} 须为非空字符串")
+                draft[key] = body[key].strip()
+        return self.editor.add_topic(draft)
+
     def fetch(self, body):
         keys = _array(body.get("keys", []), "论文 key", maximum=50)
         targets = _array(body.get("targets", []), "下载目标", maximum=50)
-        if not keys and not targets:
+        identifiers = dict.fromkeys([*keys, *targets])
+        known_papers = {}
+        if "paper" in body:
+            row = body["paper"]
+            if (not isinstance(row, dict) or not isinstance(row.get("title"), str) or not row["title"].strip()
+                    or ("key" in row and not isinstance(row["key"], str))
+                    or not isinstance(row.get("payload", {}), dict)):
+                raise ConfigError("paper 须为包含题名的论文对象")
+            row = {**row, "payload": {field: row[field] for field in ("pdf_url", "publisher_url", "access_buttons")
+                                      if field in row} | row.get("payload", {})}
+            identifier = row.get("key") or from_history(row).key
+            known_papers[identifier] = row
+            identifiers.setdefault(identifier)
+        if not identifiers:
             raise ConfigError("请输入 DOI、arXiv ID 或题名")
+
+        workspace = copy(self)
+        # The download queue has one worker. Reuse the saved search rows across this batch.
+        search_papers = None
+
+        def saved_paper(identifier):
+            nonlocal search_papers
+            if search_papers is None:
+                search_papers = {}
+                for summary in workspace.adhoc.list():
+                    if record := workspace.adhoc.get(summary["id"]):
+                        for row in record["papers"]:
+                            if row["key"] in identifiers:
+                                search_papers.setdefault(row["key"], row)
+            return search_papers.get(identifier)
+
         jobs = []
-        for identifier in dict.fromkeys([*keys, *targets]):
+        for identifier in identifiers:
             def work(log, identifier=identifier):
-                cfg = self.config()
-                with self.store() as store:
-                    rows = store.find_pushed(identifier)
-                    known = next((r for r in rows if r["key"] == identifier), None)
-                    fetcher = self.fetcher(store)
+                with workspace.store() as store:
+                    known = known_papers.get(identifier) or next(
+                        (r for r in store.find_pushed(identifier) if r["key"] == identifier), None)
+                    fetcher = workspace.fetcher(store)
+                    if not known:
+                        known = saved_paper(identifier)
                     if known:
                         paper = from_history(known)
                     elif indexed := fetcher.indexed().get(identifier):
                         paper = from_history(indexed.get("paper") or indexed)
                     else:
-                        paper = resolve_target(cfg, identifier)
-                    result = fetcher.fetch(paper, key=known["key"] if known else None,
-                                           target=identifier, log=log)
+                        paper = resolve_target(fetcher.cfg, identifier)
+                    with workspace.download_lock:
+                        result = fetcher.fetch(paper, key=identifier if known else None,
+                                               target=identifier, log=log)
                     return {"items": [result]}
 
             jobs.append(self.jobs.submit("fetch", work, token=identifier))
         return {"jobs": jobs}
+
+    def download_stats(self):
+        with self.store() as store:
+            fetcher = self.fetcher(store)
+            return {**fetcher.stats(), "files": fetcher.list_downloaded()}
+
+    def delete_download(self, key):
+        with self.download_lock, self.store() as store:
+            return self.fetcher(store).delete_pdf(key)
+
+    def _report_files(self):
+        directory = (self.root / Path(self.config().get("report_dir") or "reports").expanduser()).resolve()
+        reports = []
+        if directory.is_dir():
+            for path in directory.iterdir():
+                if path.suffix.lower() not in {".md", ".html", ".json"} or path.is_symlink() or not path.is_file():
+                    continue
+                try:
+                    reports.append((path, path.stat()))
+                except FileNotFoundError:
+                    continue
+        return directory, reports
+
+    def maintenance_stats(self):
+        directory, reports = self._report_files()
+        with self.store() as store:
+            return {"reports": {"dir": str(directory), "count": len(reports),
+                                "total_bytes": sum(stat.st_size for _, stat in reports)},
+                    "downloads": self.fetcher(store).stats()}
+
+    def clean(self, body):
+        target, days = body.get("target"), body.get("older_than_days")
+        if target not in ("reports", "downloads"):
+            raise ConfigError("target 须为 reports 或 downloads")
+        if days is not None and (type(days) is not int or not 0 <= days < datetime.now(timezone.utc).toordinal()):
+            raise ConfigError("older_than_days 须为有效的非负整数或 null")
+        if target == "downloads":
+            with self.download_lock, self.store() as store:
+                return {"target": target, **self.fetcher(store).clear_cache(older_than_days=days)}
+        cutoff = None if days is None else time.time() - days * 86400
+        _, reports = self._report_files()
+        count = freed = 0
+        for path, stat in reports:
+            if cutoff is not None and stat.st_mtime >= cutoff:
+                continue
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            count += 1
+            freed += stat.st_size
+        return {"target": target, "deleted_count": count, "freed_bytes": freed}
 
     def _pull(self, log, code=False):
         log("获取远端分支并合并纯文本状态")
@@ -440,11 +758,13 @@ class Console:
         return result
 
     def git_job(self, body, push=False):
+        workspace = copy(self)
+
         def work(log):
             if not push:
-                return self._pull(log, code=body.get("code") is True)
+                return workspace._pull(log, code=body.get("code") is True)
             log("推送配置、反馈、脱敏清单和本地运行状态")
-            result = self.git.push("radar: sync local console")
+            result = workspace.git.push("radar: sync local console")
             if result["skipped"]:
                 log("云端分支缺少新版归档脚本，原日报工作流保持不变")
             return result
@@ -454,49 +774,66 @@ class Console:
     def run(self, body, *, slot=None):
         dry_run = body.get("dry_run", True)
         days = body.get("days")
+        notify = body.get("notify", "auto")
         if not isinstance(dry_run, bool) or (days is not None and (type(days) is not int or not 1 <= days <= 365)):
             raise ConfigError("请选择运行模式，回溯天数须为 1–365 的整数")
+        if notify not in NOTIFY_MODES:
+            raise ConfigError("notify 须为 auto、feishu 或 none")
+
+        workspace = copy(self)
 
         def work(log):
-            if not dry_run:
-                cfg = self.config()
-                if not (cfg.get("feishu") or {}).get("webhook"):
-                    raise ConfigError("本机未配置 FEISHU_WEBHOOK，可先预演")
+            run_notify = notify
+            if notify == "feishu":
+                if not (workspace.config().get("feishu") or {}).get("webhook"):
+                    if not dry_run:
+                        raise ConfigError("本机未配置 FEISHU_WEBHOOK，可先预演")
+                    run_notify = "auto"
+            if not dry_run and workspace._auto_pull(workspace.options()):
                 try:
-                    self._pull(log)
+                    workspace._pull(log)
                 except (GitError, OSError, subprocess.SubprocessError):
                     log("远端状态暂不可读，使用本地历史")
                 if slot is not None:
-                    with self.store() as store:
+                    with workspace.store() as store:
                         seen = next((r for r in store.runs() if r.get("success", True) and
                                      not r.get("dry_run") and r.get("mode") == "ci" and
                                      datetime.fromisoformat(r["at"]) >= slot), None)
                     if seen:
-                        self.option("run_slot", slot.isoformat())
+                        workspace.option("run_slot", slot.isoformat())
                         return {"skipped": "云端已完成这个推送时段", "ci_run_at": seen["at"]}
             if slot is not None:
-                self.option("run_slot", slot.isoformat())
-            args = [sys.executable, "-u", "-m", "paper_radar", "-c", str(self.config_path), "run", "--mode", "local"]
+                workspace.option("run_slot", slot.isoformat())
+            args = [sys.executable, "-u", "-m", "paper_radar", "-c", str(workspace.config_path),
+                    "run", "--mode", "local", "--notify", run_notify]
             if dry_run:
                 args.append("--dry-run")
             if days is not None:
                 args += ["--days", str(days)]
-            with subprocess.Popen(args, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  text=True, env=self.secrets.merged_env() | {"PYTHONUNBUFFERED": "1"}) as process:
+            env = workspace.secrets.merged_env()
+            # A registered workspace can contain only config and data, with no installed package.
+            paths = [str(WEB.parents[1])]
+            if env.get("PYTHONPATH"):
+                paths.append(env["PYTHONPATH"])
+            env.update(PYTHONPATH=os.pathsep.join(paths), PYTHONUNBUFFERED="1")
+            with subprocess.Popen(args, cwd=workspace.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, env=env) as process:
                 for line in process.stdout:
                     log(line)
                 if process.wait():
                     raise RuntimeError("雷达运行失败，请查看任务日志")
-            with self.store() as store:
+            with workspace.store() as store:
                 last = next((r for r in store.runs() if r.get("mode") == "local"), None)
             return {"dry_run": dry_run, "run": last}
 
         return self.jobs.submit("run", work, token="pipeline")
 
     def eval(self):
+        workspace = copy(self)
+
         def work(log):
             log("运行领域、方向及中文去重回归")
-            result = evaluate(self.config(), self.data / "eval_set.json")
+            result = evaluate(workspace.config(), workspace.data / "eval_set.json")
             if not result["total"]:
                 raise ValueError("eval_set.json 没有测试样本")
             if result["failed"]:
@@ -514,12 +851,8 @@ class Console:
     def set_schedule(self, enabled):
         if not isinstance(enabled, bool):
             raise ConfigError("enabled 须为布尔值")
-        if enabled:
-            cfg = self.config()
-            if not (cfg.get("feishu") or {}).get("webhook"):
-                raise ConfigError("启用备选推送前需配置 FEISHU_WEBHOOK")
-            if not (cfg.get("schedule") or {}).get("cron"):
-                raise ConfigError("请先配置推送 cron")
+        if enabled and not (self.config().get("schedule") or {}).get("cron"):
+            raise ConfigError("请先配置推送 cron")
         self.option("local_schedule", enabled)
         return {"enabled": enabled}
 
@@ -533,25 +866,30 @@ class Console:
         instant = datetime.now(timezone.utc)
         slot = croniter(cron, instant - timedelta(minutes=90)).get_prev(datetime)
         if instant - slot <= timedelta(hours=4) and options.get("run_slot") != slot.isoformat():
-            return self.run({"dry_run": False}, slot=slot)
+            return self.run({"dry_run": False, "notify": "auto"}, slot=slot)
         return {"enabled": True}
 
     def background(self):
         next_pull = time.monotonic() + 5
         next_zotero = 0.0
+        config_path = self.config_path
         while not self.stop.wait(25):
             try:
-                current = time.monotonic()
-                options = self.options()
-                if current >= next_pull:
-                    next_pull = current + 1800
-                    if options.get("auto_pull", True) and (self.root / ".git").exists():
-                        self.git_job({})
-                minutes = int((options.get("zotero") or {}).get("auto_sync_minutes") or 0)
-                if minutes and current >= next_zotero:
-                    self.sync_zotero({})
-                    next_zotero = current + minutes * 60
-                self.schedule_tick()
+                with self.workspace_lock:
+                    current = time.monotonic()
+                    if config_path != self.config_path:
+                        config_path = self.config_path
+                        next_pull = next_zotero = current
+                    options = self.options()
+                    if current >= next_pull:
+                        next_pull = current + 1800
+                        if self._auto_pull(options):
+                            self.git_job({})
+                    minutes = int((options.get("zotero") or {}).get("auto_sync_minutes") or 0)
+                    if minutes and current >= next_zotero:
+                        self.sync_zotero({})
+                        next_zotero = current + minutes * 60
+                    self.schedule_tick()
             except (ConfigError, ValueError, OSError, GitError):
                 LOG.exception("后台定时操作失败")
 
@@ -576,7 +914,7 @@ class Handler(BaseHTTPRequestHandler):
 
     @property
     def app(self):
-        return self.server.app
+        return self._app
 
     def setup(self):
         super().setup()
@@ -637,13 +975,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
 
-    def input(self):
-        if self.headers.get_content_type() != "application/json":
-            raise ApiError(415, "需要 application/json")
+    def input(self, *, allow_empty=False):
         try:
             length = int(self.headers.get("Content-Length", 0))
         except ValueError as exc:
             raise ApiError(400, "请求长度无效") from exc
+        if allow_empty and length == 0:
+            return {}
+        if self.headers.get_content_type() != "application/json":
+            raise ApiError(415, "需要 application/json")
         if not 0 < length <= 2_000_000:
             raise ApiError(413, "请求内容超出限制")
         data = json.loads(self.rfile.read(length))
@@ -665,10 +1005,20 @@ class Handler(BaseHTTPRequestHandler):
             if parts.netloc or parts.scheme:
                 raise ApiError(400, "请求路径无效")
             path = parts.path
-            if self.command in {"GET", "HEAD"}:
-                self.read_request(path, parse_qs(parts.query))
-            else:
-                self.write_request(path, self.input())
+            body = None
+            if self.command in {"DELETE", "POST", "PUT"}:
+                optional = self.command == "DELETE" or bool(
+                    re.fullmatch(r"/api/search/adhoc/[^/]+/(to-inbox|save-topic)", path))
+                body = self.input(allow_empty=optional)
+            app = self.server.app
+            with app.workspace_lock:
+                if ((self.command == "POST" and path in {"/api/workspaces", "/api/workspaces/switch", "/api/github/account"})
+                        or (self.command == "DELETE" and path.startswith("/api/workspaces/"))):
+                    self._app = app
+                    self.dispatch(path, parts.query, body)
+                    return
+                self._app = app.snapshot()
+            self.dispatch(path, parts.query, body)
         except ApiError as exc:
             self.send_json({"error": str(exc)}, exc.status)
         except (ConfigError, ValueError) as exc:
@@ -684,7 +1034,15 @@ class Handler(BaseHTTPRequestHandler):
             LOG.exception("unexpected request error")
             self.send_json({"error": "本机服务处理请求时失败，详情见日志"}, 500)
 
-    do_GET = do_HEAD = do_POST = do_PUT = handle_request
+    do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = handle_request
+
+    def dispatch(self, path, query, body):
+        if self.command in {"GET", "HEAD"}:
+            self.read_request(path, parse_qs(query))
+        elif self.command == "DELETE":
+            self.delete_request(path)
+        else:
+            self.write_request(path, body)
 
     def read_request(self, path, query):
         app = self.app
@@ -698,6 +1056,12 @@ class Handler(BaseHTTPRequestHandler):
                 force_github=(query.get("refresh", ["0"])[0] == "1"),
             ),
             "/api/eval-cases": app.eval_cases,
+            "/api/workspaces": app.workspace_list, "/api/github/accounts": app.github_accounts,
+            "/api/search/adhoc": lambda: {"searches": app.adhoc.list()},
+            "/api/interests/profile": app.interests_profile, "/api/preferences": app.preferences,
+            "/api/downloads/stats": app.download_stats,
+            "/api/downloads/providers": lambda: {"providers": provider_statuses(app.config())},
+            "/api/maintenance/stats": app.maintenance_stats,
         }
         if path in endpoints:
             self.send_json(endpoints[path]())
@@ -711,6 +1075,9 @@ class Handler(BaseHTTPRequestHandler):
             if job is None:
                 raise ApiError(404, "没有找到该任务")
             self.send_json(job)
+            return
+        if match := re.fullmatch(r"/api/search/adhoc/([^/]+)", path):
+            self.send_json(app.adhoc_record(unquote(match[1])))
             return
         if path.startswith("/api/papers/") and path.endswith("/pdf"):
             key = unquote(path.removeprefix("/api/papers/").removesuffix("/pdf"))
@@ -747,6 +1114,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/eval-cases":
                 self.send_json(app.eval_cases(body))
                 return
+            if path == "/api/preferences":
+                self.send_json(app.preferences(body))
+                return
             raise ApiError(404, "操作不存在")
         handlers = {
             "/api/feedback": lambda: app.feedback(body), "/api/read": lambda: app.mark_read(body),
@@ -762,9 +1132,19 @@ class Handler(BaseHTTPRequestHandler):
             "/api/schedule": lambda: app.set_schedule(body.get("enabled")),
             "/api/sync-mode": lambda: app.set_sync_mode(body.get("auto_pull")),
             "/api/schedule/tick": app.schedule_tick,
+            "/api/workspaces": lambda: app.add_workspace(body),
+            "/api/workspaces/switch": lambda: app.switch_workspace(body.get("id")),
+            "/api/github/account": lambda: app.bind_github_account(body),
+            "/api/papers/state": lambda: app.update_paper_state(body),
+            "/api/maintenance/clean": lambda: app.clean(body),
+            "/api/search/adhoc": lambda: app.adhoc_search(body),
         }
         if path in handlers:
             self.send_json(handlers[path]())
+            return
+        if match := re.fullmatch(r"/api/search/adhoc/([^/]+)/(to-inbox|save-topic)", path):
+            action = app.adhoc_to_inbox if match[2] == "to-inbox" else app.adhoc_save_topic
+            self.send_json(action(unquote(match[1]), body))
             return
         if path == "/api/watchlist":
             app.editor.watchlist(body)
@@ -792,6 +1172,15 @@ class Handler(BaseHTTPRequestHandler):
                     if pdf is None:
                         raise ApiError(404, "论文 PDF 尚未下载")
                     self.send_json(app.open_path(pdf, reveal=True))
+            return
+        raise ApiError(404, "操作不存在")
+
+    def delete_request(self, path):
+        if match := re.fullmatch(r"/api/(workspaces|feedback|downloads|search/adhoc)/([^/]+)", path):
+            app = self.app
+            handlers = {"workspaces": app.remove_workspace, "feedback": app.clear_feedback,
+                        "downloads": app.delete_download, "search/adhoc": app.delete_adhoc}
+            self.send_json(handlers[match[1]](unquote(match[2])))
             return
         raise ApiError(404, "操作不存在")
 
@@ -833,4 +1222,4 @@ def serve(config_path, port=None):
         finally:
             server.app.stop.set()
             background.join()
-            server.app.jobs.close()
+            server.app.close()

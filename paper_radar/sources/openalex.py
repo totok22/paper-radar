@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import re
 
+from ..config_schema import aliased_value
 from ..http import request
 from ..models import Paper
 from .base import Source
@@ -95,7 +96,7 @@ def _to_paper(w: dict, src: str) -> Paper:
 
 class _OpenAlexBase(Source):
     def _params(self, extra: dict) -> dict:
-        p = {"per_page": int(self.scfg.get("per_query", 50)), **extra}
+        p = {"per_page": int(aliased_value(self.scfg, "per_query")), **extra}
         if self.scfg.get("api_key"):
             p["api_key"] = self.scfg["api_key"]
         if self.scfg.get("email"):

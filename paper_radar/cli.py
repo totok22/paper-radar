@@ -76,6 +76,9 @@ def main(argv=None):
     r.add_argument("--dry-run", action="store_true", help="不推送飞书、不写入已推送历史")
     r.add_argument("--no-mark", action="store_true", help="推送但不记录历史（调试用）")
     r.add_argument("--mode", choices=["ci", "local"], default="ci")
+    r.add_argument("--notify", choices=["auto", "feishu", "none"], default="auto",
+                   help="通知方式（默认 auto，none 仅写入本地收件箱）")
+    r.add_argument("--no-notify", action="store_true", help="仅写入本地收件箱（覆盖 --notify）")
     r.add_argument("--days", type=int, help="覆盖 lookback_days")
     f = sub.add_parser("feedback", help="标记喜欢/不喜欢，下次运行喂给 S2 推荐和兴趣画像")
     f.add_argument("action", choices=["like", "dislike"])
@@ -120,7 +123,11 @@ def main(argv=None):
                 ap.error("--days 必须 ≥ 1")
             cfg["_days_override"] = args.days
         from .pipeline import run
-        res = run(cfg, dry_run=args.dry_run, no_mark=args.no_mark, mode=args.mode)
+        notify = "none" if args.no_notify else args.notify
+        options = {"dry_run": args.dry_run, "no_mark": args.no_mark, "mode": args.mode}
+        if notify != "auto":
+            options["notify"] = notify
+        res = run(cfg, **options)
         print(json.dumps(res["stats"], ensure_ascii=False, indent=1))
         if res["stats"].get("delivery_failed"):
             raise SystemExit(1)

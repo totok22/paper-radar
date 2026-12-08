@@ -61,13 +61,23 @@ function parseFilename(disposition, fallback) {
   return fallback;
 }
 
+const sendJson = (url, method, body) => requestJson(url, { method, body: JSON.stringify(body) });
+const deleteJson = (url) => requestJson(url, { method: 'DELETE' });
+const adhocUrl = (id) => `/api/search/adhoc/${encodeURIComponent(id)}`;
+
 export const api = {
   getOverview: () => requestJson('/api/overview'),
-  getPapers: () => requestJson('/api/papers'),
-  postFeedback: (key, label) => requestJson('/api/feedback', {
-    method: 'POST',
-    body: JSON.stringify({ key, label }),
-  }),
+  getPapers(params = {}) {
+    const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value != null));
+    return requestJson(query.size ? `/api/papers?${query}` : '/api/papers');
+  },
+  postPaperState: (keys, { inbox_state, dedup_cleared } = {}) => sendJson(
+    '/api/papers/state', 'POST', { keys, inbox_state, dedup_cleared },
+  ),
+  postFeedback: (key, label, { reason, actor, scope } = {}) => sendJson(
+    '/api/feedback', 'POST', { key, label, reason, actor, scope },
+  ),
+  deleteFeedback: (key) => deleteJson(`/api/feedback/${encodeURIComponent(key)}`),
   postRead: (key, read) => requestJson('/api/read', {
     method: 'POST',
     body: JSON.stringify({ key, read: Boolean(read) }),
@@ -121,6 +131,20 @@ export const api = {
     method: 'POST',
     body: JSON.stringify({}),
   }),
+  getDownloadStats: () => requestJson('/api/downloads/stats'),
+  deleteDownload: (key) => deleteJson(`/api/downloads/${encodeURIComponent(key)}`),
+  getDownloadProviders: () => requestJson('/api/downloads/providers'),
+  getMaintenanceStats: () => requestJson('/api/maintenance/stats'),
+  postMaintenanceClean: (target, olderThanDays) => sendJson(
+    '/api/maintenance/clean', 'POST', { target, older_than_days: olderThanDays },
+  ),
+  getInterestsProfile: () => requestJson('/api/interests/profile'),
+  getAdhocSearches: () => requestJson('/api/search/adhoc'),
+  getAdhocSearch: (id) => requestJson(adhocUrl(id)),
+  postAdhocSearch: (params) => sendJson('/api/search/adhoc', 'POST', params),
+  deleteAdhocSearch: (id) => deleteJson(adhocUrl(id)),
+  postAdhocToInbox: (id, keys) => sendJson(`${adhocUrl(id)}/to-inbox`, 'POST', { keys }),
+  postAdhocSaveTopic: (id, overrides = {}) => sendJson(`${adhocUrl(id)}/save-topic`, 'POST', overrides),
   getZoteroTree: () => requestJson('/api/zotero/tree'),
   postZoteroSync: (payload) => requestJson('/api/zotero/sync', {
     method: 'POST',
@@ -145,8 +169,8 @@ export const api = {
     body: JSON.stringify(revision !== undefined ? { config, revision } : { config }),
   }),
   getRuns: () => requestJson('/api/runs'),
-  postRun: (dryRun, days) => {
-    const body = { dry_run: Boolean(dryRun) };
+  postRun: (dryRun, days, notify = 'auto') => {
+    const body = { dry_run: Boolean(dryRun), notify };
     if (days !== undefined && days !== null && String(days).trim() !== '') {
       body.days = Number(days);
     }
@@ -169,6 +193,8 @@ export const api = {
   }),
   getGitHubCI: () => requestJson('/api/github/ci'),
   getGitHubProxy: () => requestJson('/api/github/proxy'),
+  getGitHubAccounts: () => requestJson('/api/github/accounts'),
+  postGitHubAccount: (user) => sendJson('/api/github/account', 'POST', { user }),
   postGitHubCI: (body) => requestJson('/api/github/ci', { method: 'POST', body: JSON.stringify(body) }),
   postGitHubProxy: (body) => requestJson('/api/github/proxy', { method: 'POST', body: JSON.stringify(body) }),
   postSchedule: (enabled) => requestJson('/api/schedule', {
@@ -199,6 +225,12 @@ export const api = {
     method: 'PUT',
     body: JSON.stringify({ cases }),
   }),
+  getWorkspaces: () => requestJson('/api/workspaces'),
+  postWorkspace: (payload) => sendJson('/api/workspaces', 'POST', payload),
+  postSwitchWorkspace: (id) => sendJson('/api/workspaces/switch', 'POST', { id }),
+  deleteWorkspace: (id) => deleteJson(`/api/workspaces/${encodeURIComponent(id)}`),
+  getPreferences: () => requestJson('/api/preferences'),
+  putPreferences: (prefs) => sendJson('/api/preferences', 'PUT', prefs),
 };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -248,8 +280,32 @@ export function el(tag, attrs = null, ...children) {
   return node;
 }
 
+const ICON_PATHS = {
+  inbox: 'M4 4h16l2 9v7H2v-7l2-9z M2 13h6l2 3h4l2-3h6',
+  search: 'M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm-1.76 4.24L21 21',
+  download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3',
+  folder: 'M3 4h6l2 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  bookmark: 'M6 3h12v18l-6-4-6 4z',
+  archive: 'M3 4h18v4H3z M5 8v12h14V8 M10 12h4',
+  trash: 'M3 6h18 M5 6l1 15h12l1-15 M9 6V3h6v3 M10 10v7 M14 10v7',
+  user: 'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2',
+  sliders: 'M4 3v4m0 4v10 M12 3v10m0 4v4 M20 3v2m0 4v12 M1 7h6 M9 13h6 M17 5h6',
+  refresh: 'M20 4v5h-5 M4 20v-5h5 M4.5 9a8 8 0 0 1 13-3L20 9 M4 15l2.5 3a8 8 0 0 0 13-3',
+  plus: 'M12 5v14 M5 12h14',
+  check: 'm5 12 4 4L19 6',
+  x: 'm6 6 12 12 M18 6 6 18',
+  external: 'M13 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-7 M14 4h6v6 M10 14 20 4',
+  menu: 'M4 6h16 M4 12h16 M4 18h16',
+  eye: 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
+  thumbsUp: 'M7 10l5-7a2 2 0 0 1 2 2l-1 5h5a2 2 0 0 1 2 2.4l-1.4 6a2 2 0 0 1-2 1.6H7 M3 10h4v10H3z',
+  thumbsDown: 'M7 14l5 7a2 2 0 0 0 2-2l-1-5h5a2 2 0 0 0 2-2.4l-1.4-6a2 2 0 0 0-2-1.6H7 M3 4h4v10H3z',
+  workspace: 'M3 4h18v16H3z M3 9h18 M9 9v11',
+  wrench: 'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3-3a5.5 5.5 0 0 1-7.1 7.1l-6.8 6.8a2 2 0 0 1-2.8-2.8l6.8-6.8a5.5 5.5 0 0 1 7.1-7.1z',
+};
+
 export function icon(name, size = 15, cls = 'ui-icon') {
-  const shapes = {
+  const path = ICON_PATHS[name];
+  const shapes = typeof path === 'string' ? { [name]: [el('path', { d: path })] } : {
     compass: [el('circle', { cx: '12', cy: '12', r: '10' }), el('polygon', { points: '16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76' })],
     settings: [el('circle', { cx: '12', cy: '12', r: '3' }), el('path', { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' })],
     key: [el('path', { d: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4' })],
@@ -376,6 +432,7 @@ export function jobKindLabel(kind) {
   const map = {
     fetch: 'PDF 获取',
     pdf_fetch: 'PDF 获取',
+    adhoc_search: '主动检索',
     zotero_sync: 'Zotero 同步',
     watchlist_refresh: '追踪刷新',
     run: '雷达运行',

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from .config_schema import SCHEDULE_DEFAULTS, aliased_value
+
 _ISSN = re.compile(r"^\d{4}-?\d{3}[\dXx]$")
 
 
@@ -24,7 +26,9 @@ def validate_config(cfg: dict) -> list[str]:
             if not str(t.get(k) or "").strip():
                 raise ConfigError(f"topics[{i}] 缺少 {k}")
         ids.append(t["id"])
-        if not (t.get("description") or t.get("query")):
+        queries = t.get("queries")
+        has_queries = isinstance(queries, list) and any(str(q or "").strip() for q in queries)
+        if not (t.get("description") or t.get("query") or has_queries):
             warnings.append(f"子方向 {t['id']} 没有 description/query，检索和嵌入都会变弱")
     dup = {x for x in ids if ids.count(x) > 1}
     if dup:
@@ -32,8 +36,8 @@ def validate_config(cfg: dict) -> list[str]:
 
     rk = cfg.get("ranking") or {}
     try:
-        top_k = int(rk.get("top_k", 40))
-        top_n = int(rk.get("top_n", 12))
+        top_k = int(aliased_value(rk, "top_k"))
+        top_n = int(aliased_value(rk, "top_n"))
     except (TypeError, ValueError) as e:
         raise ConfigError(f"ranking.top_k / top_n 必须是整数: {e}") from e
     if top_k < 1 or top_n < 1:
@@ -95,8 +99,12 @@ def validate_domain_schedule(cfg: dict) -> None:
                              not re.fullmatch(r"[0-9A-Za-z*/ ,\-]+", cron) or not croniter.is_valid(cron)):
         raise ConfigError("schedule.cron 必须为有效的五段 UTC cron 表达式")
     try:
-        lo, hi = int(schedule.get("min_lookback_days", 3)), int(schedule.get("max_lookback_days", 14))
+        lo = int(schedule.get("min_lookback_days", SCHEDULE_DEFAULTS["min_lookback_days"]))
+        hi = int(schedule.get("max_lookback_days", SCHEDULE_DEFAULTS["max_lookback_days"]))
+        overlap = int(schedule.get("overlap_days", SCHEDULE_DEFAULTS["overlap_days"]))
     except (ValueError, TypeError) as exc:
         raise ConfigError("回溯窗口必须使用整数天数") from exc
     if not 1 <= lo <= hi:
         raise ConfigError("回溯窗口应满足 1 ≤ 最短天数 ≤ 最长天数")
+    if overlap < 0:
+        raise ConfigError("schedule.overlap_days 必须 ≥ 0")

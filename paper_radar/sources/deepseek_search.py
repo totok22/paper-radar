@@ -23,6 +23,8 @@ from urllib.parse import quote, urlparse
 
 import feedparser
 
+from ..config_schema import aliased_value
+from ..domain import DEFAULT_SCOPE, domain_options
 from ..http import request
 from ..models import Paper, arxiv_from_doi, norm_doi, norm_title
 from ..util import shanghai_today
@@ -93,28 +95,42 @@ def fit_query(core: str, suffix: str, limit: int = QUERY_LIMIT) -> str:
     return f"{core} {suffix}".strip()[:limit]
 
 
-def queries_for_topic(topic, after: str, n: int = 3) -> list[str]:
-    """Base queries, then any topic-specific extras (control sub-topics).
+def queries_for_topic(
+    topic, after: str, n: int = 3, domain: dict | None = None, query_suffix: str = "",
+) -> list[str]:
+    """Base queries followed by any topic-specific extras.
 
     Extras are appended after the `n` base queries so a cap of 3 still means
     the arXiv / journal / OpenReview trio. Each extra is a plain keyword
     string; this function adds the scholarly sites and `after:` date.
     """
-    core = (getattr(topic, "query", None) or getattr(topic, "name", None) or "autonomous driving").strip()
+    opts = domain_options(domain)
+    query_suffix = (query_suffix or opts.get("query_suffix") or "").strip()
+    legacy_scope = (
+        opts["enabled"] and opts["scope_prompt"] == DEFAULT_SCOPE
+        and not {"strong_in", "weak_in", "exclude"}.intersection(opts)
+    )
+    core = (getattr(topic, "query", None) or getattr(topic, "name", None) or "").strip()
     low = core.lower()
-    if "driving" not in low and "vehicle" not in low:
-        core = f"{core} autonomous driving"
+    base_suffix = query_suffix
+    if not base_suffix and legacy_scope and "driving" not in low and "vehicle" not in low:
+        base_suffix = "autonomous driving"
+
+    def build(text: str, sites: str, suffix: str) -> str:
+        tail = fit_query(suffix, f"{sites} after:{after}")
+        return fit_query(text, tail)
+
     built = [
-        fit_query(core, f"site:arxiv.org after:{after}"),
-        fit_query(core, f"site:ieeexplore.ieee.org OR site:sciencedirect.com after:{after}"),
-        fit_query(core, f"site:openreview.net OR site:arxiv.org lang:en after:{after}"),
+        build(core, "site:arxiv.org", base_suffix),
+        build(core, "site:ieeexplore.ieee.org OR site:sciencedirect.com", base_suffix),
+        build(core, "site:openreview.net OR site:arxiv.org lang:en", base_suffix),
     ]
     out = built[: max(0, int(n))]
     for extra in getattr(topic, "extra_queries", None) or []:
         text = " ".join(str(extra).split())
         if not text:
             continue
-        q = fit_query(text, f"site:arxiv.org OR site:ieeexplore.ieee.org after:{after}")
+        q = build(text, "site:arxiv.org OR site:ieeexplore.ieee.org", query_suffix)
         if q not in out:
             out.append(q)
     return out
@@ -575,12 +591,14 @@ class DeepSeekSearchSource(Source):
         allow = self._allow()
         after = self._after()
         min_score = float(self.scfg.get("min_rerank_score", 1.0))
-        per_topic = int(self.scfg.get("queries_per_topic", 3))
+        per_topic = int(aliased_value(self.scfg, "queries_per_topic"))
+        domain = self.cfg.get("domain")
+        query_suffix = self.scfg.get("query_suffix", "")
         out: list[Paper] = []
         seen: set[str] = set()
         try:
             for topic in topics.values():
-                for query in queries_for_topic(topic, after, per_topic):
+                for query in queries_for_topic(topic, after, per_topic, domain=domain, query_suffix=query_suffix):
                     if self.sent >= int(self.scfg.get("max_requests", 40)):
                         break
                     try:

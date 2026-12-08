@@ -53,8 +53,9 @@ def enrich_seed_texts(topics, store, api_key: str = "", cfg=None) -> int:
                 cache[ref] = text
     n = 0
     for t in topics.values():
-        for ref in t.positive_ids:
-            if cache.get(ref):
-                t.positive_texts.append(cache[ref][:1500])
-                n += 1
+        for refs, texts in ((t.positive_ids, t.positive_texts), (t.negative_ids, t.negative_texts)):
+            for ref in refs:
+                if (text := (cache.get(ref) or "")[:1500]) and text not in texts:
+                    texts.append(text)
+                    n += 1
     return n

@@ -12,6 +12,7 @@ schedule:
   auto_lookback: true
   min_lookback_days: 3
   max_lookback_days: 14
+  overlap_days: 1           # 额外回溯天数，用于补查延迟收录的论文
 
 # 领域过滤：通用模板默认关闭；如需强限定特定研究领域，设为 true 并填写关键词
 domain:
@@ -37,7 +38,7 @@ sources:
     max_results: 300
   openalex:
     enabled: true
-    per_topic: 25
+    per_query: 25
   journals:
     enabled: false
     lookback_days: 14
@@ -50,7 +51,8 @@ sources:
   deepseek_search:
     enabled: false
     lookback_days: 7
-    max_queries: 3
+    queries_per_topic: 3
+    query_suffix: ""       # 可选的检索限定词
   rss:
     enabled: false
     feeds: {}
@@ -63,8 +65,8 @@ topics:
     description: >-
       在这里用中英文描述你最关注的研究问题、方法和常见关键词，
       用于嵌入匹配与 LLM 精审打分。
-    queries:
-      - "large language model reasoning"
+    query: "large language model reasoning"
+    extra_queries: []
     positive: []
     negative: []
 
@@ -73,8 +75,8 @@ topics:
     name: 示例子方向二（可增删）
     description: >-
       填写第二个你关注的子方向描述与检索关键词。
-    queries:
-      - "multimodal agent planning"
+    query: "multimodal agent planning"
+    extra_queries: []
     positive: []
     negative: []
 
@@ -90,28 +92,40 @@ embedding:
   local_model: BAAI/bge-small-en-v1.5
 
 ranking:
-  top_k_llm: 24
+  top_k: 24
   min_emb: 0.25
   min_keep: 6
   direction_keep: 6
   direction_min_emb: 0.18
   min_relevance: 5
-  final_top_n: 12
+  top_n: 12
   per_direction_min: 1
   direction_mins: {}
   exploration_slots: 1
   mmr_lambda: 0.72
 
+feishu:
+  skip_if_empty: true
+
 pdf:
-  push_top_n: 5
+  push_top_n: 0             # 设为正数后才通过飞书应用发送 PDF 文件
   max_bytes: 20971520
 
 zotero:
-  enabled: true
+  enabled: false            # Zotero Web API
   manifest_path: data/zotero_manifest.json
+  manifest:
+    enabled: true           # 使用本地同步生成的清单
+
+interests:
+  use_manual_seeds: true
+  use_zotero: true
+  use_feedback: true
 
 local_downloads:
   dir: ""
+  providers: [open_access, direct_http, nature_downloader]
+  institutional_fallback: true
 
 weekly:
   enabled: false

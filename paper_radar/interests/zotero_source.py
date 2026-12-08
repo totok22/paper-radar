@@ -1,70 +1,127 @@
-"""Optional Zotero adapter (pip install pyzotero).
-
-Maps Zotero collections to topics via config:
-
-zotero:
-  enabled: true
-  library_id: "1234567"        # or env ZOTERO_ID
-  api_key: ""                  # or env ZOTERO_KEY
-  library_type: user
-  collection_map:              # Zotero collection name -> topic id
-    "规划-LLM基元": planning_llm_primitives
-    "场景-扩散": scen_diffusion
-
-Every item in a mapped collection becomes a positive seed (arXiv ID / DOI)
-and its title+abstract is added to the topic profile text.
-"""
+"""Zotero Web API seeds and deduplication against local and cloud libraries."""
 from __future__ import annotations
 
 import logging
 import re
+from hashlib import sha256
+from pathlib import Path
+from urllib.parse import quote
 
+from ..http import request
+from ..models import arxiv_from_doi, norm_arxiv, norm_doi, norm_title
+from ..state import read_state
 from .base import InterestSource, Topic
 
 log = logging.getLogger("paper_radar")
-ARXIV_RE = re.compile(r"(\d{4}\.\d{4,5})")
+ARXIV_ID = r"\d{4}\.\d{4,5}|[a-z][a-z.\-]*/\d{7}"
+ARXIV_RE = re.compile(rf"(?:arxiv\.org/(?:abs|pdf|html)/|\barxiv:\s*|^\s*)({ARXIV_ID})(?!\d)",
+                      re.I | re.M)
+
+
+def _web_rows(url: str, headers: dict) -> list[dict]:
+    rows = []
+    for _ in range(50):
+        response = request("GET", url, headers=headers, params={"start": len(rows), "limit": 100},
+                           timeout=15, retries=2, allow_redirects=False)
+        if response is None or response.status_code != 200:
+            status = response.status_code if response is not None else "unavailable"
+            raise ValueError(f"Zotero {url.rsplit('/', 1)[-1]} request failed ({status})")
+        page = response.json()
+        if not isinstance(page, list) or any(not isinstance(row, dict) for row in page):
+            raise ValueError("Zotero returned an invalid page")
+        rows.extend(page[:100])
+        total = response.headers.get("Total-Results")
+        if not page or (len(rows) >= int(total) if total else len(page) < 100):
+            break
+    return rows
+
+
+def _item_summary(data: dict) -> dict:
+    meta = "\n".join(str(data.get(field) or "") for field in ("url", "extra", "archiveID", "repository"))
+    extra_doi = re.search(r"^doi:\s*(10\.\S+)", meta, re.I | re.M)
+    doi = norm_doi(data.get("DOI") or (extra_doi[1] if extra_doi else None))
+    match = ARXIV_RE.search(meta)
+    arxiv_id = arxiv_from_doi(doi) or (norm_arxiv(match[1]) if match else None)
+    return {"title": data.get("title") or "", "abstract": (data.get("abstractNote") or "")[:500],
+            "doi": doi, "arxiv_id": arxiv_id, "collections": data.get("collections") or []}
+
+
+def fetch_web_library(zcfg: dict, store=None) -> dict:
+    """Fetch a bounded library summary and reuse it for six hours when cached."""
+    library_id, api_key = zcfg.get("library_id"), zcfg.get("api_key")
+    if not (library_id and api_key):
+        return {}
+    library = "groups" if zcfg.get("library_type") in {"group", "groups"} else "users"
+    url = f"https://api.zotero.org/{library}/{quote(str(library_id), safe='')}"
+    key_hash = sha256(api_key.encode("utf-8")).hexdigest()
+    cache_key = f"zotero:web:v3:{library}:{library_id}:{key_hash}"
+    if store is not None:
+        cached = store.cache_get(cache_key, max_age_days=0.25)
+        if cached is not None:
+            return cached
+    headers = {"Zotero-API-Version": "3", "Zotero-API-Key": api_key}
+    try:
+        collections = {}
+        for row in _web_rows(f"{url}/collections", headers):
+            data = row.get("data")
+            if not isinstance(data, dict):
+                continue
+            key = row.get("key") or data.get("key")
+            if key and data.get("name"):
+                collections[key] = data["name"]
+        items = []
+        for row in _web_rows(f"{url}/items/top", headers):
+            data = row.get("data")
+            if not isinstance(data, dict) or data.get("deleted"):
+                continue
+            if data.get("itemType") not in {"attachment", "note", "annotation"}:
+                items.append(_item_summary(data))
+    except ValueError as exc:
+        log.warning("Zotero Web API unavailable: %s", exc)
+        return {}
+    summary = {"collections": collections, "items": items}
+    if store is not None:
+        store.cache_set(cache_key, summary)
+    return summary
 
 
 class ZoteroInterestSource(InterestSource):
     name = "zotero"
 
-    def __init__(self, zcfg: dict):
+    def __init__(self, zcfg: dict, store=None):
         self.cfg = zcfg
+        self.store = store
 
     def contribute(self, topics: dict[str, Topic]) -> None:
-        try:
-            from pyzotero import zotero
-        except ImportError:
-            log.warning("zotero.enabled=true but pyzotero not installed: pip install pyzotero")
+        positive = self.cfg.get("collection_map") or {}
+        negative = self.cfg.get("negative_collection_map") or {}
+        if not topics or not (positive or negative):
             return
-        if not (self.cfg.get("library_id") and self.cfg.get("api_key")):
-            log.warning("zotero enabled but ZOTERO_ID / ZOTERO_KEY missing; skipped")
-            return
-        zot = zotero.Zotero(self.cfg["library_id"], self.cfg.get("library_type", "user"), self.cfg["api_key"])
-        cmap = self.cfg.get("collection_map", {}) or {}
-        cols = {c["data"]["name"]: c["key"] for c in zot.everything(zot.collections())}
-        for cname, tid in cmap.items():
-            if cname not in cols or tid not in topics:
-                log.warning("zotero collection %r or topic %r not found", cname, tid)
-                continue
-            for it in zot.everything(zot.collection_items_top(cols[cname])):
-                d = it["data"]
-                ref = None
-                m = ARXIV_RE.search(" ".join(str(d.get(k, "")) for k in ("url", "extra", "archiveID", "DOI")))
-                if d.get("DOI"):
-                    ref = f"DOI:{d['DOI']}"
-                elif m:
-                    ref = f"ARXIV:{m.group(1)}"
-                if ref:
-                    topics[tid].positive_ids.append(ref)
-                topics[tid].positive_texts.append(f"{d.get('title', '')}. {d.get('abstractNote', '')[:500]}")
+        library = fetch_web_library(self.cfg, self.store)
+        collections = library.get("collections", {})
+        for item in library.get("items", []):
+            ref = None
+            if doi := item["doi"]:
+                ref = f"DOI:{doi}"
+            elif aid := item["arxiv_id"]:
+                ref = f"ARXIV:{aid}"
+            text = ". ".join(part for part in (item["title"], item["abstract"]) if part)
+            for mapping, is_negative in ((positive, False), (negative, True)):
+                targets = {mapping.get(collections.get(key)) or mapping.get(key) for key in item["collections"]}
+                for target in targets:
+                    topic = topics.get(target)
+                    if topic is None:
+                        continue
+                    ids, texts = ((topic.negative_ids, topic.negative_texts) if is_negative
+                                  else (topic.positive_ids, topic.positive_texts))
+                    if ref and ref not in ids:
+                        ids.append(ref)
+                    if text and text not in texts:
+                        texts.append(text)
 
 
 def title_hash(title: str) -> str:
     """Match local titles without publishing the Zotero library's raw titles."""
-    from hashlib import sha256
-    from ..models import norm_title
-
     normalized = norm_title(title)
     return sha256(normalized.encode("utf-8")).hexdigest() if normalized else ""
 
@@ -76,17 +133,52 @@ class ManifestInterestSource(InterestSource):
         self.manifest = manifest
 
     def contribute(self, topics):
-        for topic_id, refs in self.manifest.get("seeds", {}).items():
-            if topic_id in topics:
-                topics[topic_id].positive_ids.extend(refs)
+        for field, target in (("seeds", "positive_ids"), ("negative_seeds", "negative_ids")):
+            for topic_id, refs in (self.manifest.get(field) or {}).items():
+                if topic_id in topics:
+                    getattr(topics[topic_id], target).extend(refs)
+
+
+def load_local_manifest(cfg, store):
+    zcfg = cfg.get("zotero") or {}
+    if not (zcfg.get("manifest") or {}).get("enabled", True):
+        return {}
+    if configured := zcfg.get("manifest_path"):
+        path = Path(configured).expanduser()
+        if store is not None and not path.is_absolute():
+            path = store.data_dir.parent / path
+    elif store is not None:
+        path = store.data_dir / "zotero_manifest.json"
+    else:
+        return {}
+    try:
+        manifest = read_state(path)
+        if not isinstance(manifest, dict):
+            raise ValueError(f"Expected a manifest object in {path}")
+        return manifest
+    except (OSError, ValueError) as exc:
+        log.warning("Zotero manifest unavailable: %s", exc)
+        return {}
 
 
 def load_manifest(cfg, store):
-    from ..state import read_state
-
-    if store is None or not (cfg.get("zotero", {}).get("manifest") or {}).get("enabled", True):
-        return {}
-    return read_state(store.data_dir / "zotero_manifest.json")
+    manifest = load_local_manifest(cfg, store)
+    zcfg = cfg.get("zotero") or {}
+    if not (zcfg.get("enabled") and zcfg.get("library_id") and zcfg.get("api_key")
+            and zcfg.get("dedup_enabled", True)):
+        return manifest
+    library = fetch_web_library(zcfg, store)
+    if not library:
+        return manifest
+    fields = ("doi", "arxiv_id", "title_hash")
+    records = list(manifest.get("records") or [])
+    seen = {tuple(record.get(field) for field in fields) for record in records}
+    for item in library.get("items", []):
+        identifiers = (item["doi"], item["arxiv_id"], title_hash(item["title"]) or None)
+        if any(identifiers) and identifiers not in seen:
+            records.append({field: value for field, value in zip(fields, identifiers) if value})
+            seen.add(identifiers)
+    return {**manifest, "records": records}
 
 
 def excluded(papers, manifest):

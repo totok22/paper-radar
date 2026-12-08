@@ -85,7 +85,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()
-    if not args.force and (root / "config.yaml").exists():
+    if not args.force and not args.local_only and (root / "config.yaml").exists():
         print("检测到已有 config.yaml；如需重置为通用空模板并清空作者历史，请加 --force。", file=sys.stderr)
         print("示例：python -m paper_radar init --force --clean-reports [--local-only]", file=sys.stderr)
         raise SystemExit(1)
@@ -97,7 +97,11 @@ def main(argv=None):
         local_only=args.local_only,
     )
     print("初始化完成：", ", ".join(result["actions"]) or "无需更改")
-    print("下一步：运行 `python -m paper_radar ui` 打开控制台，在「方向与配置」填写研究主题与飞书/大模型密钥。")
+    print("运行 `python -m paper_radar ui` 打开控制台，在「方向与配置」填写研究主题。")
+    if args.local_only:
+        print("运行 `python -m paper_radar run --mode local --no-notify` 将结果写入本地收件箱。")
+    else:
+        print("可按需配置飞书和大模型密钥。")
 
 
 if __name__ == "__main__":

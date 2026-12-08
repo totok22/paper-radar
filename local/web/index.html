@@ -10,87 +10,129 @@
 <body>
   <a class="skip-link" href="#main-content">跳到主内容</a>
 
-  <header class="topbar" role="banner">
-    <div class="topbar-inner">
-      <div class="topbar-row">
+  <div class="app-shell">
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
+    <aside id="sidebar" class="sidebar" aria-label="主导航侧边栏">
+      <div class="sidebar-brand">
         <div class="brand">
-          <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg class="brand-mark" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9"></circle>
             <circle cx="12" cy="12" r="4.5"></circle>
             <line x1="12" y1="12" x2="18.5" y2="5.5"></line>
           </svg>
           <span class="brand-name">Paper Radar</span>
         </div>
+        <span id="sidebar-mode-tag" class="sidebar-mode-tag is-local" title="运行模式">纯本地</span>
+      </div>
 
+      <div class="workspace-switcher">
+        <select id="workspace-select" class="select select-sm" aria-label="切换工作区" title="切换工作区">
+          <option value="">当前目录</option>
+        </select>
+        <button type="button" id="btn-workspace-add" class="btn btn-secondary btn-sm workspace-add-btn" title="新建或管理工作区" aria-label="新建或管理工作区">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"></path><path d="M5 12h14"></path></svg>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="控制台主导航" role="tablist">
+        <div class="sidebar-group">
+          <div class="sidebar-group-label">研究工作台</div>
+          <button type="button" class="nav-tab nav-item is-active" role="tab" data-tab="papers" aria-selected="true">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16l2 9v7H2v-7l2-9z"></path><path d="M2 13h6l2 3h4l2-3h6"></path></svg>
+            <span class="nav-label">论文收件箱</span>
+            <span id="nav-badge-papers" class="tab-count hidden"></span>
+          </button>
+          <button type="button" class="nav-tab nav-item" role="tab" data-tab="adhoc" aria-selected="false">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m21 21-4.35-4.35"></path></svg>
+            <span class="nav-label">主动检索</span>
+          </button>
+          <button type="button" class="nav-tab nav-item" role="tab" data-tab="downloads" aria-selected="false">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            <span class="nav-label">下载管理</span>
+            <span id="nav-badge-downloads" class="tab-count hidden"></span>
+          </button>
+          <button type="button" class="nav-tab nav-item" role="tab" data-tab="watchlist" aria-selected="false">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+            <span class="nav-label">追踪清单</span>
+            <span id="nav-badge-watchlist" class="tab-count hidden"></span>
+          </button>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-group-label">订阅与兴趣</div>
+          <button type="button" class="nav-tab nav-item" role="tab" data-tab="config" aria-selected="false">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon></svg>
+            <span class="nav-label">研究方向</span>
+            <span id="nav-badge-config" class="tab-dot hidden" title="有未保存更改"></span>
+          </button>
+          <button type="button" class="nav-tab nav-item" role="tab" data-tab="zotero" aria-selected="false">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+            <span class="nav-label">Zotero</span>
+          </button>
+        </div>
+
+        <div class="sidebar-group">
+          <div class="sidebar-group-label">系统管理</div>
+          <button type="button" class="nav-tab nav-item" role="tab" data-tab="ops" aria-selected="false">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+            <span class="nav-label">运行与计划</span>
+          </button>
+          <button type="button" class="nav-tab nav-item" role="tab" data-tab="settings" aria-selected="false">
+            <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+            <span class="nav-label">系统设置</span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
         <div id="overview-strip" class="overview-strip" aria-live="polite">
           <span class="meta-muted">正在连接本机服务…</span>
         </div>
-
-        <div class="topbar-actions">
-          <button type="button" id="btn-global-jobs" class="btn btn-ghost btn-sm hidden" title="查看后台任务队列">
-            <span class="job-spinner" aria-hidden="true"></span>
-            <span id="btn-global-jobs-text">后台任务</span>
-          </button>
-          <button type="button" id="btn-global-pull" class="btn btn-secondary btn-sm" aria-label="拉取云端日报" title="从 GitHub 合并最新云端日报、运行记录与反馈（不动本地代码）">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M5 21h14"></path></svg>
-            <span class="sync-long">拉取云端日报</span><span class="sync-short">拉取日报</span>
-          </button>
-          <button type="button" id="btn-global-sync" class="btn btn-secondary btn-sm" aria-label="推送配置到云端" title="将本地配置、Zotero 清单与论文反馈推送到 GitHub（不推送代码）">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V7"></path><path d="m7 12 5-5 5 5"></path><path d="M5 3h14"></path></svg>
-            <span class="sync-long">推送配置到云端</span><span class="sync-short">推送配置</span>
-          </button>
-        </div>
       </div>
+    </aside>
 
-      <nav class="primary-nav" aria-label="控制台主导航" role="tablist">
-        <button type="button" class="nav-tab" role="tab" data-tab="papers" aria-selected="true">
-          <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
-          <span>日报阅读</span>
-          <span id="nav-badge-papers" class="tab-count hidden"></span>
-        </button>
-        <button type="button" class="nav-tab" role="tab" data-tab="downloads" aria-selected="false">
-          <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-          <span>下载队列</span>
-          <span id="nav-badge-downloads" class="tab-count hidden"></span>
-        </button>
-        <button type="button" class="nav-tab" role="tab" data-tab="zotero" aria-selected="false">
-          <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-          <span>Zotero 同步</span>
-        </button>
-        <button type="button" class="nav-tab" role="tab" data-tab="watchlist" aria-selected="false">
-          <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          <span>追踪清单</span>
-          <span id="nav-badge-watchlist" class="tab-count hidden"></span>
-        </button>
-        <button type="button" class="nav-tab" role="tab" data-tab="config" aria-selected="false">
-          <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon></svg>
-          <span>研究方向</span>
-          <span id="nav-badge-config" class="tab-dot hidden" title="有未保存更改"></span>
-        </button>
-        <button type="button" class="nav-tab" role="tab" data-tab="settings" aria-selected="false">
-          <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
-          <span>系统设置</span>
-        </button>
-        <button type="button" class="nav-tab" role="tab" data-tab="ops" aria-selected="false">
-          <svg class="nav-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-          <span>运行与同步</span>
-        </button>
-      </nav>
+    <div class="main-column">
+      <header class="topbar" role="banner">
+        <div class="topbar-inner">
+          <div class="topbar-left">
+            <button type="button" id="btn-sidebar-toggle" class="btn btn-ghost btn-sm sidebar-toggle-btn" aria-label="打开导航菜单" aria-expanded="false" aria-controls="sidebar">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"></path><path d="M4 12h16"></path><path d="M4 18h16"></path></svg>
+            </button>
+            <span id="topbar-title" class="topbar-title">论文收件箱</span>
+          </div>
+
+          <div class="topbar-actions">
+            <button type="button" id="btn-global-jobs" class="btn btn-ghost btn-sm hidden" title="查看后台任务队列">
+              <span class="job-spinner" aria-hidden="true"></span>
+              <span id="btn-global-jobs-text" class="num">后台任务</span>
+            </button>
+            <button type="button" id="btn-global-pull" class="btn btn-secondary btn-sm" aria-label="拉取云端" title="从 GitHub 合并最新云端日报、运行记录与反馈（不动本地代码）">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M5 21h14"></path></svg>
+              <span>拉取云端</span>
+            </button>
+            <button type="button" id="btn-global-sync" class="btn btn-secondary btn-sm" aria-label="推送配置" title="将本地配置、Zotero 清单与论文反馈推送到 GitHub（不推送代码）">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V7"></path><path d="m7 12 5-5 5 5"></path><path d="M5 3h14"></path></svg>
+              <span>推送配置</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main id="main-content" class="workspace" tabindex="-1">
+        <div id="global-banner" class="banner hidden" role="alert"></div>
+        <div id="view-root" class="view-root"></div>
+      </main>
     </div>
-  </header>
-
-  <main id="main-content" class="workspace" tabindex="-1">
-    <div id="global-banner" class="banner hidden" role="alert"></div>
-    <div id="view-root" class="view-root"></div>
-  </main>
+  </div>
 
   <dialog id="modal-backdrop" class="modal-panel" aria-labelledby="modal-title">
-      <div class="modal-header">
-        <h2 id="modal-title" class="modal-title"></h2>
-        <button type="button" id="modal-close" class="btn btn-ghost btn-sm" aria-label="关闭弹窗">关闭</button>
-      </div>
-      <div id="modal-body" class="modal-body"></div>
-      <div id="modal-footer" class="modal-footer hidden"></div>
+    <div class="modal-header">
+      <h2 id="modal-title" class="modal-title"></h2>
+      <button type="button" id="modal-close" class="btn btn-ghost btn-sm" aria-label="关闭弹窗">关闭</button>
+    </div>
+    <div id="modal-body" class="modal-body"></div>
+    <div id="modal-footer" class="modal-footer hidden"></div>
   </dialog>
 
   <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>

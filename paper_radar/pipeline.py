@@ -5,7 +5,9 @@ import logging
 from collections import OrderedDict
 from contextlib import closing
 from datetime import datetime, timezone
+from inspect import signature
 
+from .config_schema import FEISHU_DEFAULTS, PDF_DEFAULTS, SCHEDULE_DEFAULTS, aliased_value
 from .dedup import dedup
 from .interests import build_topics
 from .interests.seeds import enrich_seed_texts
@@ -32,7 +34,7 @@ def effective_lookback(cfg: dict, runs: list[dict], *, today=None) -> int:
     if cfg.get("_days_override") is not None:
         return int(cfg["_days_override"])
     base = int(cfg.get("lookback_days", 3))
-    schedule = cfg.get("schedule") or {}
+    schedule = SCHEDULE_DEFAULTS | (cfg.get("schedule") or {})
     if not schedule.get("auto_lookback"):
         return base
     current = today or datetime.now(timezone.utc)
@@ -41,17 +43,26 @@ def effective_lookback(cfg: dict, runs: list[dict], *, today=None) -> int:
             at = datetime.fromisoformat(run["at"])
             if at.tzinfo is None:
                 at = at.replace(tzinfo=timezone.utc)
-            delta = (current - at).days + 1
-            return min(int(schedule.get("max_lookback_days", 14)),
-                       max(int(schedule.get("min_lookback_days", 3)), delta))
+            delta = (current - at).days + int(schedule["overlap_days"])
+            return min(int(schedule["max_lookback_days"]), max(int(schedule["min_lookback_days"]), delta))
     return base
 
 
-def run(cfg: dict, dry_run: bool = False, no_mark: bool = False, *, mode: str = "ci") -> dict:
+def _mark_pushed(store: Store, papers: list, delivery: str) -> None:
+    mark_pushed = store.mark_pushed
+    try:
+        signature(mark_pushed).bind(papers, delivery=delivery)
+    except TypeError:
+        mark_pushed(papers)
+    else:
+        mark_pushed(papers, delivery=delivery)
+
+
+def run(cfg: dict, dry_run: bool = False, no_mark: bool = False, *, mode: str = "ci", notify: str = "auto") -> dict:
     with closing(Store(cfg.get("state_db", "data/state.sqlite"))) as store:
         cfg = {**cfg, "lookback_days": effective_lookback(cfg, store.runs())}
         try:
-            result = _run(cfg, store, dry_run, no_mark)
+            result = _run(cfg, store, dry_run, no_mark, mode=mode, notify=notify)
         except Exception as exc:
             store.log_run({"error": type(exc).__name__, "no_mark": no_mark}, mode=mode,
                           dry_run=dry_run, success=False)
@@ -62,7 +73,13 @@ def run(cfg: dict, dry_run: bool = False, no_mark: bool = False, *, mode: str = 
         return result
 
 
-def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool) -> dict:
+def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool, *, mode: str = "ci", notify: str = "auto") -> dict:
+    fs = FEISHU_DEFAULTS | (cfg.get("feishu") or {})
+    webhook = fs.get("webhook")
+    if notify == "feishu" and not webhook:
+        raise ConfigError("未配置 FEISHU_WEBHOOK，无法推送到飞书")
+    local_delivery = notify == "none" or (notify == "auto" and mode == "local" and not webhook)
+
     warnings = cfg.get("_warnings") or []
     for w in warnings:
         log.warning("config: %s", w)
@@ -121,7 +138,7 @@ def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool) -> dict:
 
     rk = cfg.get("ranking") or {}
     kept, vecs = prefilter(
-        cands, topics, cfg.get("embedding") or {}, int(rk.get("top_k", 40)), store=store,
+        cands, topics, cfg.get("embedding") or {}, int(aliased_value(rk, "top_k")), store=store,
         min_emb=float(rk.get("min_emb", 0.35)), min_keep=int(rk.get("min_keep", 8)),
         direction_keep=int(rk.get("direction_keep", 6)),
         direction_min_emb=float(rk.get("direction_min_emb", 0.22)), domain=domain,
@@ -170,7 +187,7 @@ def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool) -> dict:
         vecs = vecs[keep_idx] if vecs is not None and keep_idx else None
     lock_control_topics(kept, topics, domain)
     selected = mmr_select(
-        kept, vecs, int(rk.get("top_n", 12)), float(rk.get("mmr_lambda", 0.7)),
+        kept, vecs, int(aliased_value(rk, "top_n")), float(rk.get("mmr_lambda", 0.7)),
         int(rk.get("per_topic_max", 3)), int(rk.get("exploration_slots", 1)),
         direction_mins=rk.get("direction_mins"), domain=domain,
         per_direction_min=int(rk.get("per_direction_min", 1)),
@@ -201,22 +218,36 @@ def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool) -> dict:
         "llm_reviewed": n_llm, "embedder": embedder_name,
         "s2_requests": s2_client.sent,
         "scorer": f"LLM({cfg.get('llm', {}).get('model', '')})" if n_llm else "启发式(无LLM key)",
+        "pushed_cards": 0, "delivery_failed": False,
     }
     mdp, _hp = report.write_report(grouped, topics, today, stats, cfg.get("report_dir", "reports"))
     stats["report"] = str(mdp)
 
-    fs = cfg.get("feishu") or {}
-    cards = feishu.build_cards(
-        grouped, topics, today, stats, max_bytes=int(fs.get("max_card_bytes", 18000)),
-    )
+    if local_delivery:
+        stats["delivery"] = "local"
+        if not dry_run and not no_mark and selected:
+            _mark_pushed(store, selected, delivery="local")
+
     delivered = []
-    if dry_run or not fs.get("webhook"):
+    preview = dry_run or (not webhook and not local_delivery)
+    send_feishu = not preview and not local_delivery
+    skip_empty = send_feishu and not selected and fs["skip_if_empty"]
+    if send_feishu:
+        stats["delivery"] = "feishu"
+    if skip_empty:
+        stats["skipped_empty"] = True
+    if preview or (send_feishu and not skip_empty):
+        cards = feishu.build_cards(
+            grouped, topics, today, stats, max_bytes=int(fs.get("max_card_bytes", 18000)),
+            include_empty=not fs["skip_if_empty"],
+        )
+
+    if preview:
         out = f"{cfg.get('report_dir', 'reports')}/{today}.feishu.json"
         with open(out, "w", encoding="utf-8") as f:
             json.dump(cards, f, ensure_ascii=False, indent=1)
         log.info("dry-run / no webhook: Feishu cards written to %s", out)
-        stats["pushed_cards"] = 0
-    else:
+    elif send_feishu and not skip_empty:
         ordered = [paper for papers in grouped.values() for paper in papers]
         in_cards, offset = [], 0
         for card in cards:
@@ -225,26 +256,30 @@ def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool) -> dict:
             offset += size
 
         def record_card(index):
-            delivered.extend(in_cards[index])
-            if not no_mark:
-                store.mark_pushed(in_cards[index])
+            papers = in_cards[index]
+            delivered.extend(papers)
+            if papers and not no_mark:
+                _mark_pushed(store, papers, delivery="feishu")
 
-        stats["pushed_cards"] = feishu.send(cards, fs["webhook"], fs.get("secret", ""), on_sent=record_card)
+        stats["pushed_cards"] = feishu.send(cards, webhook, fs.get("secret", ""), on_sent=record_card)
         stats["delivery_failed"] = stats["pushed_cards"] != len(cards)
 
     # File messages go through the self-built app, never the custom-bot webhook.
     # dry-run must not download or upload.
-    try:
-        stats["pdf_files"] = feishu_files.deliver(
-            sorted(selected if dry_run else delivered, key=lambda x: -x.final_score),
-            fs, cfg.get("pdf") or {}, dry_run=dry_run,
-        )
-    except Exception as e:
-        log.warning("Feishu PDF delivery skipped: %s", e)
-        stats["pdf_files"] = {"enabled": feishu_files.enabled(fs), "sent": 0, "error": str(e)}
+    stats["pdf_files"] = {"enabled": False, "sent": 0}
+    if not local_delivery and (dry_run or delivered):
+        try:
+            stats["pdf_files"] = feishu_files.deliver(
+                sorted(selected if dry_run else delivered, key=lambda x: -x.final_score),
+                fs, PDF_DEFAULTS | (cfg.get("pdf") or {}), dry_run=dry_run,
+            )
+        except Exception as e:
+            log.warning("Feishu PDF delivery skipped: %s", e)
+            stats["pdf_files"] = {"enabled": feishu_files.enabled(fs), "sent": 0, "error": str(e)}
 
     try:
-        weekly = maybe_weekly(cfg, store, topics, dry_run=dry_run, version_changes=version_changes)
+        weekly_cfg = cfg | {"feishu": fs | {"webhook": ""}} if local_delivery or skip_empty else cfg
+        weekly = maybe_weekly(weekly_cfg, store, topics, dry_run=dry_run, version_changes=version_changes)
         if weekly:
             stats["weekly"] = weekly
     except Exception as e:

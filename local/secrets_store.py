@@ -31,6 +31,9 @@ SECRET_SPECS = [
     {"key": "OPENALEX_API_KEY", "group": "sources", "secret": True, "default": ""},
     {"key": "UNPAYWALL_EMAIL", "group": "sources", "secret": False, "default": ""},
     {"key": "CORE_API_KEY", "group": "sources", "secret": True, "default": ""},
+    # Zotero Web API (optional)
+    {"key": "ZOTERO_ID", "group": "zotero", "secret": False, "default": ""},
+    {"key": "ZOTERO_KEY", "group": "zotero", "secret": True, "default": ""},
     # Feishu self-built app for PDF files (optional)
     {"key": "FEISHU_APP_ID", "group": "feishu_app", "secret": False, "default": ""},
     {"key": "FEISHU_APP_SECRET", "group": "feishu_app", "secret": True, "default": ""},
@@ -272,4 +275,5 @@ def environment_readiness(root: Path, secrets: SecretsStore, git_state, *, check
         "feishu_webhook": bool(eff.get("FEISHU_WEBHOOK")),
         "feishu_secret": bool(eff.get("FEISHU_SECRET")),
         "llm_api_key": bool(eff.get("LLM_API_KEY")),
+        "zotero_web_api": bool(eff.get("ZOTERO_ID") and eff.get("ZOTERO_KEY")),
     }

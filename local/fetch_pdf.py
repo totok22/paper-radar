@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -19,6 +20,8 @@ from paper_radar.sources.citations import _arxiv_meta, _openalex, paper_entry
 from paper_radar.sources.openalex import _to_paper
 from paper_radar.state import atomic_write, file_lock, format_state, read_state
 from paper_radar.store import now
+
+from .download_providers import enabled_providers, provider_attempt, provider_statuses
 
 MAX_PDF_BYTES = 100 * 1024 * 1024
 DOWNLOADER = Path.home() / ".agents/skills/nature-downloader/scripts/batch_download.mjs"
@@ -166,12 +169,18 @@ class Fetcher:
     def indexed(self):
         return read_state(self.index)
 
+    def _pdf_path(self, value: str | Path | None) -> Path | None:
+        if not value:
+            return None
+        path = Path(value).resolve()
+        if path.is_relative_to(self.output) and path.suffix.lower() == ".pdf":
+            return path
+        return None
+
     def path_for(self, key):
         result = self.indexed().get(key) or {}
-        if not result.get("path"):
-            return None
-        path = Path(result["path"]).resolve()
-        return path if path.is_relative_to(self.output) and path.is_file() and path.suffix.lower() == ".pdf" else None
+        path = self._pdf_path(result.get("path"))
+        return path if path is not None and path.is_file() else None
 
     def fetch(self, paper, *, key=None, target=None, log=lambda _message: None):
         key = key or paper.key
@@ -185,43 +194,67 @@ class Fetcher:
         version = versions.get(paper.arxiv_id) or next(
             (v for v in versions.values() if paper.doi and v.get("doi") == paper.doi), {})
         related_titles = [version.get("title", "")]
-        log("查找开放获取版本")
+        attempts: list[dict] = []
         with tempfile.TemporaryDirectory(prefix="radar-pdf-", dir=self.output) as directory:
             stage = Path(directory)
-            temporary = stage / "article.pdf"
-            resolve_pdfs([paper], self.cfg, self.store)
-            if paper.pdf_link:
-                try:
-                    _download(paper.pdf_link, temporary)
-                    proof = validate_file(temporary, paper, related_titles=related_titles)
-                    return self._save(result, temporary, proof, "open_access_downloaded",
-                                      paper.signals.get("pdf_source") or "open_access")
-                except (OSError, RuntimeError, ValueError, requests.RequestException) as exc:
-                    log(f"开放获取文件未通过校验：{exc}" if isinstance(exc, ValueError)
-                        else f"开放获取下载失败（{type(exc).__name__}）")
-                    temporary.unlink(missing_ok=True)
-            log("查询已授权的出版商和校园网通道")
-            route, files = _institutional(paper, stage, self.cfg.get("local_downloads") or {})
-            for file in files:
-                if not file.resolve().is_relative_to(stage.resolve()):
-                    continue
-                try:
-                    proof = validate_file(file, paper, related_titles=related_titles)
-                except (ValueError, RuntimeError) as exc:
-                    log(str(exc))
-                    continue
-                status = "open_access_downloaded" if route.get("route_status") == "open_access_downloaded" else "downloaded"
-                return self._save(result, file, proof, status, "nature-downloader")
-            access = paper.signals.get("access") or [{"label": label, "url": url} for label, url in
-                                                     access_buttons(paper.url or paper.link or
-                                                                    ("https://kns.cnki.net/" if re.search(
-                                                                        r"[\u3400-\u9fff]", paper.title) else ""),
-                                                                    self.cfg.get("institution") or {})]
-            result.update(route, access_buttons=access)
-            if files:
-                result["reason"] = "授权通道返回的文件未通过论文身份校验"
+            reply = self._run_providers(paper, stage, related_titles, log, attempts)
+            if reply and reply.get("file"):
+                return self._save({**result, "attempts": attempts}, Path(reply["file"]), reply["proof"],
+                                  reply.get("status") or "downloaded", reply.get("source") or "")
+        waiting = next((item for item in attempts if item["status"] in WAITING), None)
+        result["attempts"] = attempts
+        result["access_buttons"] = self._access_links(paper)
+        if waiting:
+            result.update(status=waiting["status"], route_status=waiting["status"],
+                          reason="需要完成校园网或出版商登录验证后重试")
+        else:
+            result.update(status="no_authorized_pdf_found", route_status="no_authorized_pdf_found",
+                          reason="无开放全文，且当前网络未直连成功；可通过下方出版商或 WebVPN 链接手动打开")
         self.record(result)
         return result
+
+    def _run_providers(self, paper, stage: Path, related_titles, log, attempts: list[dict]):
+        """Try each enabled provider in order; return the first verified file."""
+        for provider in enabled_providers(self.cfg):
+            try:
+                reply = provider.try_download(paper, stage, self.cfg, self.store, related_titles, log)
+            except (OSError, RuntimeError, ValueError, requests.RequestException) as exc:
+                reply = {"error": f"{provider.label}失败（{type(exc).__name__}）", "status": "failed",
+                         "skipped": False}
+            attempts.append(provider_attempt(provider, reply.get("status"),
+                                             reply.get("error") or "已完成", skipped=reply.get("skipped", False)))
+            file = reply.get("file")
+            if file:
+                path = Path(file).resolve()
+                if path.is_relative_to(stage.resolve()) and path.is_file():
+                    return reply
+        return None
+
+    def _access_links(self, paper) -> list[dict]:
+        target = paper.url or paper.link or (
+            "https://kns.cnki.net/" if re.search(r"[\u3400-\u9fff]", paper.title) else "")
+        base = []
+        for item in paper.signals.get("access") or []:
+            if isinstance(item, dict) and item.get("url"):
+                base.append({"label": str(item.get("label") or "访问链接"), "url": str(item["url"])})
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                base.append({"label": str(item[0]), "url": str(item[1])})
+        if not base and target:
+            base = [{"label": label, "url": url} for label, url in
+                    access_buttons(target, self.cfg.get("institution") or {})]
+        head = []
+        doi_url = f"https://doi.org/{paper.doi}" if paper.doi else ""
+        if doi_url:
+            head.append({"label": "DOI", "url": doi_url})
+        publisher = paper.url or paper.link or ""
+        if publisher.lower().startswith(("http://", "https://")) and publisher.rstrip("/") != doi_url.rstrip("/"):
+            head.append({"label": "出版商页面", "url": publisher})
+        merged, seen = [], set()
+        for item in [*head, *base]:
+            if item["url"] and item["url"] not in seen:
+                seen.add(item["url"])
+                merged.append(item)
+        return merged
 
     def _save(self, result, temporary, proof, status, source):
         key = result["key"]
@@ -241,3 +274,88 @@ class Fetcher:
                 atomic_write(self.index, format_state(self.index.name, index))
             old = read_state(self.log_path).get("results", [])
             atomic_write(self.log_path, format_state(self.log_path.name, {"results": [*old[-999:], result]}))
+
+    def list_downloaded(self) -> list[dict]:
+        """Downloaded records whose PDF still exists inside the download dir."""
+        rows = []
+        for row in self.indexed().values():
+            path = self._pdf_path(row.get("path"))
+            if path is None or not path.is_file():
+                continue
+            rows.append({**row, "size_bytes": path.stat().st_size, "exists": True})
+        rows.sort(key=lambda item: str(item.get("downloaded_at") or ""), reverse=True)
+        return rows
+
+    def stats(self) -> dict:
+        rows = self.list_downloaded()
+        return {"dir": str(self.output), "count": len(rows),
+                "total_bytes": sum(row["size_bytes"] for row in rows),
+                "providers": provider_statuses(self.cfg)}
+
+    def delete_pdf(self, key: str) -> dict:
+        freed = 0
+        with file_lock(self.lock):
+            index = self.indexed()
+            row = index.get(key) or {}
+            indexed_path = row.get("path")
+            path = self._pdf_path(indexed_path)
+            if indexed_path and path is None:
+                return {"key": key, "deleted": False, "freed_bytes": 0}
+            if path is not None and path.is_file():
+                freed = path.stat().st_size
+                path.unlink(missing_ok=True)
+            deleted = key in index
+            if deleted:
+                index.pop(key, None)
+                atomic_write(self.index, format_state(self.index.name, index))
+        return {"key": key, "deleted": deleted, "freed_bytes": freed}
+
+    def clear_cache(self, *, older_than_days: int | None = None) -> dict:
+        cutoff = None
+        if older_than_days is not None:
+            cutoff = datetime.now(timezone.utc) - timedelta(days=max(0, int(older_than_days)))
+        deleted = freed = 0
+        with file_lock(self.lock):
+            index = self.indexed()
+            changed = False
+            kept = set()
+            for key, row in list(index.items()):
+                path = self._pdf_path(row.get("path"))
+                if path is None:
+                    continue
+                if cutoff is not None and not _older_than(row.get("downloaded_at"), path, cutoff):
+                    kept.add(path)
+                    continue
+                if path.is_file():
+                    freed += path.stat().st_size
+                    path.unlink(missing_ok=True)
+                index.pop(key, None)
+                deleted += 1
+                changed = True
+            for path in self.output.rglob("*.pdf"):
+                resolved_path = self._pdf_path(path)
+                if resolved_path is None or resolved_path in kept or not path.is_file():
+                    continue
+                if cutoff is not None and not _older_than(None, path, cutoff):
+                    continue
+                freed += path.stat().st_size
+                path.unlink(missing_ok=True)
+                deleted += 1
+                changed = True
+            if changed:
+                atomic_write(self.index, format_state(self.index.name, index))
+        return {"deleted_count": deleted, "freed_bytes": freed}
+
+
+def _older_than(stamp, path: Path, cutoff: datetime) -> bool:
+    when = None
+    if stamp:
+        try:
+            when = datetime.fromisoformat(str(stamp))
+        except ValueError:
+            when = None
+    if when is None:
+        when = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when <= cutoff

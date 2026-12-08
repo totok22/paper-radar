@@ -7,9 +7,11 @@ import os
 import tempfile
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 STATE_FILES = ("pushed.jsonl", "feedback.jsonl", "runs.jsonl", "versions.json")
+PAPER_STATE_FIELDS = ("inbox_state", "dedup_cleared", "state_updated_at")
 
 
 def parse_state(name: str, content: str):
@@ -75,6 +77,42 @@ def file_lock(path: Path):
         yield
 
 
+def timestamp_key(value: str) -> str:
+    """Compare UTC timestamps written with different ISO-8601 precision or offsets."""
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    return timestamp.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+def feedback_order(row: dict) -> tuple:
+    return (timestamp_key(row["created_at"]), row["key"], row["label"] == 0,
+            json.dumps(row, sort_keys=True))
+
+
+def _merge_pushed(left, right):
+    content_by_key = {}
+    state_by_key = {}
+    for row in [*left, *right]:
+        key = row["key"]
+        content = {k: v for k, v in row.items() if k not in PAPER_STATE_FIELDS}
+        state = {k: row[k] for k in PAPER_STATE_FIELDS if k in row}
+        pushed_at = timestamp_key(row["pushed_at"])
+        updated_at = row.get("state_updated_at")
+        content_order = (pushed_at, json.dumps(content, sort_keys=True))
+        state_order = (bool(updated_at), timestamp_key(updated_at) if updated_at else pushed_at,
+                       json.dumps(state, sort_keys=True))
+        if key not in content_by_key or content_order > content_by_key[key][0]:
+            content_by_key[key] = (content_order, content)
+        if key not in state_by_key or state_order > state_by_key[key][0]:
+            state_by_key[key] = (state_order, state)
+    return [{**content_by_key[key][1], **state_by_key[key][1]}
+            for key in sorted(content_by_key, key=lambda key: (content_by_key[key][0][0], key))]
+
+
 def merge_state(name: str, left, right):
     """Union events and resolve repeated identifiers by timestamp and stable tie-break."""
     if name == "versions.json":
@@ -91,8 +129,5 @@ def merge_state(name: str, left, right):
         return sorted(rows.values(), key=lambda row: (row["at"], str(row.get("id", ""))))
     if name == "feedback.jsonl":
         rows = {json.dumps(row, sort_keys=True): row for row in [*left, *right]}
-        return sorted(rows.values(), key=lambda row: (row["created_at"], row["key"], json.dumps(row, sort_keys=True)))
-    rows = {}
-    for row in sorted([*left, *right], key=lambda row: (row["pushed_at"], json.dumps(row, sort_keys=True))):
-        rows[row["key"]] = row
-    return sorted(rows.values(), key=lambda row: (row["pushed_at"], row["key"]))
+        return sorted(rows.values(), key=feedback_order)
+    return _merge_pushed(left, right)

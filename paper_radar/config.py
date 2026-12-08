@@ -5,6 +5,7 @@ from pathlib import Path
 
 import yaml
 
+from .config_schema import normalize_config
 from .validate import validate_config
 
 
@@ -39,7 +40,7 @@ def parse_dotenv(path: str | Path) -> dict[str, str]:
 def load_config(path: str | Path, *, check: bool = True) -> dict:
     config_path = Path(path)
     with open(config_path, encoding="utf-8") as f:
-        cfg = yaml.safe_load(f) or {}
+        cfg = normalize_config(yaml.safe_load(f) or {})
     dotenv = parse_dotenv(config_path.resolve().parent / ".env")
 
     def env(name: str) -> str:

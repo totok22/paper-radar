@@ -142,25 +142,61 @@ def collection_tree(collections, items):
     return sorted(table.values(), key=lambda r: (r["path"].casefold(), r["key"]))
 
 
+def _scoped(role):
+    """Return a validated collection role mapping, or None for malformed input."""
+    return role if isinstance(role, dict) else None
+
+
 def make_manifest(collections, items, options):
+    """Build the allowlisted manifest.
+
+    Deduplication and interest seeds are decoupled:
+    - ``exclude`` / ``dedup_exclude`` remove collections from dedup records only.
+    - ``collection_topics`` adds positive seeds, ``negative_collection_topics``
+      adds negative seeds.
+    - ``collection_roles`` can override dedup membership and the interest role
+      per collection: ``{"dedup": bool, "role": "none"|"positive"|"negative",
+      "topic": str}``. A collection may keep ``dedup: False`` while still
+      contributing positive or negative seeds.
+    """
     tree = {row["key"]: row for row in collection_tree(collections, items)}
-    rules = options.get("exclude") or []
+    rules = [*(options.get("exclude") or []), *(options.get("dedup_exclude") or [])]
     patterns = ["/" + tree[rule]["path"] + "/" if rule in tree else rule for rule in rules]
     exclude = GitIgnoreSpec.from_lines(patterns)
-    mapping = options.get("collection_topics") or {}
+    positive = options.get("collection_topics") or {}
+    negative = options.get("negative_collection_topics") or {}
+    roles = options.get("collection_roles") or {}
 
-    def included(key):
+    def settings(key):
         row = tree.get(key)
-        return bool(row and key not in rules and not exclude.match_file(row["path"] + "/")
-                    and not exclude.match_file(row["path"]))
+        role = roles.get(key)
+        if role is None and row is not None:
+            role = roles.get(row["path"])
+        role = _scoped(role)
+        if role is not None and "dedup" in role:
+            dedup = bool(role["dedup"])
+        else:
+            dedup = bool(row and key not in rules and not exclude.match_file(row["path"] + "/")
+                         and not exclude.match_file(row["path"]))
+        return dedup, role
+
+    def topics_for(key, role):
+        row = tree.get(key)
+        if role is not None and "role" in role:
+            kind, topic = role.get("role"), role.get("topic")
+            if topic and kind in {"positive", "negative"}:
+                yield ("negative_seeds" if kind == "negative" else "seeds"), str(topic)
+            return
+        path = row["path"] if row is not None else None
+        for mapping, bucket in ((positive, "seeds"), (negative, "negative_seeds")):
+            topic = mapping.get(key) or (mapping.get(path) if path is not None else None)
+            if topic:
+                yield bucket, str(topic)
 
     records = {}
-    seeds: dict[str, set[str]] = {}
+    buckets: dict[str, dict[str, set[str]]] = {"seeds": {}, "negative_seeds": {}}
     for item in items:
         keys = item.get("collections") or []
-        allowed = [key for key in keys if included(key)]
-        if keys and not allowed:
-            continue
         meta = "\n".join(str(item.get(field) or "") for field in ("url", "extra", "archiveID", "repository"))
         found_doi = re.search(r"(?im)^doi:\s*(10\.\S+)", meta)
         doi = norm_doi(item.get("DOI") or (found_doi[1] if found_doi else None))
@@ -173,21 +209,25 @@ def make_manifest(collections, items, options):
                   (("doi", doi), ("arxiv_id", aid), ("title_hash", title_hash(item.get("title") or ""))) if value}
         if not record:
             continue
-        records[tuple(sorted(record.items()))] = record
+        scoped = [(key, *settings(key)) for key in keys]
+        if not keys or any(dedup for _, dedup, _ in scoped):
+            records[tuple(sorted(record.items()))] = record
         ref = f"ARXIV:{aid}" if aid else f"DOI:{doi}" if doi else None
-        for key in allowed:
-            topic = mapping.get(key) or mapping.get(tree[key]["path"])
-            if topic and ref:
-                seeds.setdefault(topic, set()).add(ref)
+        if ref:
+            for key, _, role in scoped:
+                for bucket, topic in topics_for(key, role):
+                    buckets[bucket].setdefault(topic, set()).add(ref)
     return {"schema": 1, "generated_at": now(), "records": [records[k] for k in sorted(records)],
-            "seeds": {topic: sorted(refs) for topic, refs in sorted(seeds.items())}}
+            "seeds": {topic: sorted(refs) for topic, refs in sorted(buckets["seeds"].items())},
+            "negative_seeds": {topic: sorted(refs)
+                               for topic, refs in sorted(buckets["negative_seeds"].items())}}
 
 
 def sync(cfg, destination: Path, options):
     collections, items = read_library(cfg)
     manifest = make_manifest(collections, items, options)
     previous = read_state(destination)
-    if all(previous.get(k) == manifest[k] for k in ("schema", "records", "seeds")):
+    if all(previous.get(k) == manifest[k] for k in ("schema", "records", "seeds", "negative_seeds")):
         return previous
     atomic_write(destination, format_state(destination.name, manifest))
     return manifest

@@ -8,10 +8,11 @@ from pathlib import Path
 from uuid import uuid4
 
 from .models import Paper, norm_arxiv, norm_doi, norm_title
-from .state import atomic_write, file_lock, format_state, merge_state, read_state
+from .state import atomic_write, feedback_order, file_lock, format_state, merge_state, read_state, timestamp_key
 
 DEFAULT_STATE_DB = "data/state.sqlite"
 CACHE_SCHEMA = "CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, v TEXT, created_at TEXT)"
+INBOX_STATES = {"active", "archived", "hidden"}
 
 
 def now() -> str:
@@ -93,6 +94,8 @@ class Store:
     def seen_keys(self) -> set[str]:
         keys = set()
         for row in self._read("pushed.jsonl"):
+            if row.get("dedup_cleared") is True:
+                continue
             keys.add(row["key"])
             for field, prefix in (("arxiv_id", "arxiv"), ("doi", "doi"), ("openalex_id", "openalex")):
                 if row.get(field):
@@ -104,9 +107,10 @@ class Store:
         return keys
 
     def seen_titles(self) -> set[str]:
-        return {title for row in self._read("pushed.jsonl") if (title := norm_title(row["title"]))}
+        return {title for row in self._read("pushed.jsonl")
+                if row.get("dedup_cleared") is not True and (title := norm_title(row["title"]))}
 
-    def mark_pushed(self, papers: list[Paper]) -> None:
+    def mark_pushed(self, papers: list[Paper], *, delivery: str = "feishu") -> None:
         at = now()
         rows = []
         for p in papers:
@@ -117,6 +121,8 @@ class Store:
                 "abstract_source": p.abstract_source, "published": p.published, "venue": p.venue,
                 "topic": p.best_topic, "direction": p.signals.get("direction", ""),
                 "score": p.final_score, "pushed_at": at,
+                "delivery": delivery, "inbox_state": "active", "dedup_cleared": False,
+                "state_updated_at": at,
                 "payload": {
                     "llm": p.llm, "signals": p.signals, "pdf_url": p.pdf_link,
                     "code_url": p.code_url, "direction_topic": p.best_topic,
@@ -133,21 +139,60 @@ class Store:
         exact = [row for row in rows if row["key"].casefold() == needle.casefold()]
         return exact or [row for row in rows if needle.casefold() in (row["key"] + " " + row["title"]).casefold()]
 
-    def recent_pushed(self, limit: int | None = 30):
-        rows = sorted(self._read("pushed.jsonl"), key=lambda r: (r["pushed_at"], r["score"] or 0), reverse=True)
+    def recent_pushed(self, limit: int | None = 30, *, inbox_state: str = "all") -> list[dict]:
+        rows = [row for row in self._read("pushed.jsonl")
+                if inbox_state == "all" or row.get("inbox_state", "active") == inbox_state]
+        rows.sort(key=lambda row: (timestamp_key(row["pushed_at"]), row["score"] or 0), reverse=True)
         return rows[:limit]
+
+    def update_paper_state(self, keys: list[str], *, inbox_state: str | None = None,
+                           dedup_cleared: bool | None = None) -> list[dict]:
+        if inbox_state is not None and inbox_state not in INBOX_STATES:
+            raise ValueError(f"Invalid inbox state: {inbox_state!r}")
+        selected = set(keys)
+        if not selected:
+            return []
+        with file_lock(self.lock_path):
+            rows = [row for row in self._read("pushed.jsonl") if row["key"] in selected]
+            at = now()
+            for row in rows:
+                row["state_updated_at"] = at
+                if inbox_state is not None:
+                    row["inbox_state"] = inbox_state
+                if dedup_cleared is not None:
+                    row["dedup_cleared"] = dedup_cleared
+            if rows:
+                self._merge_unlocked("pushed.jsonl", rows)
+        return rows
 
     def pushed_since(self, days: int):
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
         return sorted((r for r in self._read("pushed.jsonl") if r["pushed_at"] >= cutoff),
                       key=lambda r: r["score"] or 0, reverse=True)
 
-    def add_feedback(self, key: str, label: int, topic: str, title: str, s2_ref: str | None) -> None:
-        self.merge("feedback.jsonl", [{"key": key, "label": label, "topic": topic,
-                                       "title": title, "s2_ref": s2_ref, "created_at": now()}])
+    def add_feedback(self, key: str, label: int, topic: str, title: str, s2_ref: str | None,
+                     *, reason: str = "", actor: str = "", scope: str = "shared") -> None:
+        row = {"key": key, "label": label, "topic": topic, "title": title, "s2_ref": s2_ref}
+        row.update({k: v for k, v in (("reason", reason), ("actor", actor), ("scope", scope)) if v})
+        with file_lock(self.lock_path):
+            row["created_at"] = now()
+            self._merge_unlocked("feedback.jsonl", [row])
 
-    def feedback_rows(self):
-        return list({row["key"]: row for row in self._read("feedback.jsonl")}.values())
+    def clear_feedback(self, key: str, *, actor: str = "") -> None:
+        self.add_feedback(key, 0, "", "", None, actor=actor)
+
+    def feedback_rows(self, *, actor: str | None = None, include_personal: bool = True) -> list[dict]:
+        """Return current ratings in time order, applying the requested filters first."""
+        latest = {}
+        for row in sorted(self._read("feedback.jsonl"), key=feedback_order):
+            author = row.get("actor", "")
+            global_clear = not author and row["label"] == 0
+            if actor is not None and author != actor and not global_clear:
+                continue
+            if not include_personal and row.get("scope") == "personal":
+                continue
+            latest[row["key"]] = row
+        return sorted((row for row in latest.values() if row["label"] != 0), key=feedback_order)
 
     def versions(self) -> dict:
         return self._read("versions.json")

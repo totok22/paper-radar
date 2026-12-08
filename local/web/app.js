@@ -2,14 +2,52 @@ import {
   api, el, deepClone, formatTime, isJobActive, jobKindLabel,
 } from './api.js';
 import { renderPapersView } from './pages_papers.js';
+import { renderAdhocView } from './pages_adhoc.js';
 import { renderDownloadsView, renderZoteroView, renderWatchlistView } from './pages_workspace.js';
 import { renderConfigView, renderSettingsView, renderOpsView } from './pages_admin.js';
 
-const VALID_TABS = new Set(['papers', 'downloads', 'zotero', 'watchlist', 'config', 'settings', 'ops']);
+const VALID_TABS = new Set(['papers', 'adhoc', 'downloads', 'watchlist', 'config', 'zotero', 'ops', 'settings']);
+
+const TAB_LABELS = {
+  papers: '论文收件箱',
+  adhoc: '主动检索',
+  downloads: '下载管理',
+  watchlist: '追踪清单',
+  config: '研究方向',
+  zotero: 'Zotero',
+  ops: '运行与计划',
+  settings: '系统设置',
+};
+
+function readStoredDensity() {
+  try {
+    const val = localStorage.getItem('pr_inbox_density');
+    return val === 'compact' || val === 'comfortable' ? val : 'comfortable';
+  } catch {
+    return 'comfortable';
+  }
+}
+
+function writeStoredDensity(val) {
+  try {
+    if (val === 'compact' || val === 'comfortable') {
+      localStorage.setItem('pr_inbox_density', val);
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
 
 const state = {
   tab: 'papers',
   overview: null,
+  workspaces: null,
+  preferences: {
+    inbox_density: readStoredDensity(),
+    actor_name: '',
+    feedback_scope: 'shared',
+    default_notify: 'auto',
+  },
   papers: [],
   jobs: [],
   zotero: null,
@@ -28,7 +66,7 @@ const state = {
   configDirty: false,
   configBusy: false,
   configValidation: null,
-  configSubtab: 'topics',
+  configSubtab: 'profile',
   settingsSubtab: 'secrets',
   configTopicDir: '',
   expandedTopicKeys: new Set(),
@@ -36,6 +74,7 @@ const state = {
   githubCI: null,
   githubProxy: null,
   githubCron: null,
+  githubAccounts: null,
   secrets: null,
   secretsDraft: {},
   secretsSaving: false,
@@ -43,8 +82,9 @@ const state = {
   evalCases: null,
   moreFiltersOpen: false,
 
-  // Page 1 state
+  // Inbox / Papers state
   paperFilters: {
+    inboxView: 'active',
     query: '',
     date: '',
     period: 'all',
@@ -56,18 +96,44 @@ const state = {
     sort: 'pushed',
   },
   selectedKeys: new Set(),
-  paperLimit: 36,
+  activePaperKey: null,
+  lastCheckedPaperKey: null,
+  paperLimit: 50,
   filtersOpen: !window.matchMedia('(max-width: 960px)').matches,
   expandedPapers: new Set(),
   expandAllAbstracts: false,
 
-  // Page 2 / 6 state
+  // Ad-hoc search state
+  adhocList: null,
+  adhocActiveId: null,
+  adhocActive: null,
+  adhocForm: {
+    goal: '',
+    queries: '',
+    custom_prompt: '',
+    preset: 'survey',
+    days: '365',
+    sources: ['arxiv', 'openalex'],
+    seed_ids: '',
+    top_n: 20,
+    skip_dedup: true,
+    use_llm: true,
+  },
+  adhocSelectedKeys: new Set(),
+
+  // Interest / Downloads / Maintenance / Ops state
+  interestsProfile: null,
   downloadFilter: 'all',
   downloadTargetsDraft: '',
+  downloadStats: null,
+  downloadProviders: null,
+  maintenanceStats: null,
   expandedJobLogs: new Set(),
   opsRunDays: '',
+  opsNotifyMode: 'auto',
 
-  // Async flags
+  // UI & Async flags
+  sidebarOpen: false,
   loading: {},
   errors: {},
   trackedActiveJobIds: new Set(),
@@ -87,6 +153,13 @@ const btnGlobalJobs = document.getElementById('btn-global-jobs');
 const btnGlobalJobsText = document.getElementById('btn-global-jobs-text');
 const btnGlobalPull = document.getElementById('btn-global-pull');
 const btnGlobalSync = document.getElementById('btn-global-sync');
+const sidebarEl = document.getElementById('sidebar');
+const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+const btnSidebarToggle = document.getElementById('btn-sidebar-toggle');
+const sidebarModeTag = document.getElementById('sidebar-mode-tag');
+const workspaceSelect = document.getElementById('workspace-select');
+const btnWorkspaceAdd = document.getElementById('btn-workspace-add');
+const topbarTitle = document.getElementById('topbar-title');
 
 function toast(message, kind = 'info', action = null) {
   const cls = kind === 'ok' ? 'toast toast-ok' : kind === 'err' ? 'toast toast-err' : kind === 'warn' ? 'toast toast-warn' : 'toast';
@@ -131,6 +204,19 @@ function closeModal() {
   modalFooter.replaceChildren();
 }
 
+function setSidebarOpen(open) {
+  const next = Boolean(open);
+  state.sidebarOpen = next;
+  if (sidebarEl) sidebarEl.classList.toggle('is-open', next);
+  if (sidebarBackdrop) {
+    sidebarBackdrop.classList.toggle('hidden', !next);
+    sidebarBackdrop.classList.toggle('is-open', next);
+  }
+  if (btnSidebarToggle) {
+    btnSidebarToggle.setAttribute('aria-expanded', next ? 'true' : 'false');
+  }
+}
+
 function topicLabel(tid) {
   if (!tid) return '未分类';
   const topics = state.config?.topics;
@@ -141,13 +227,63 @@ function topicLabel(tid) {
   return tid;
 }
 
+function renderWorkspaceSelector() {
+  if (!workspaceSelect) return;
+  const list = Array.isArray(state.workspaces?.workspaces) ? state.workspaces.workspaces : [];
+  const activeId = state.workspaces?.active_id || list.find((w) => w.is_active)?.id || '';
+
+  if (!list.length) {
+    const fallbackName = state.overview?.workspace?.name || '当前目录';
+    const fallbackId = state.overview?.workspace?.id || '';
+    workspaceSelect.replaceChildren(
+      el('option', { value: fallbackId, selected: true }, fallbackName),
+    );
+    return;
+  }
+
+  workspaceSelect.replaceChildren(
+    ...list.map((w) => el('option', {
+      value: w.id,
+      selected: w.is_active || w.id === activeId,
+    }, w.name || w.id)),
+  );
+  if (activeId) workspaceSelect.value = activeId;
+}
+
 function renderOverview() {
   const ov = state.overview;
+
+  if (sidebarModeTag) {
+    const isHybrid = ov?.mode === 'hybrid';
+    sidebarModeTag.textContent = isHybrid ? '云端协同' : '纯本地';
+    sidebarModeTag.className = `sidebar-mode-tag ${isHybrid ? 'is-hybrid' : 'is-local'}`;
+    sidebarModeTag.title = isHybrid ? '当前已开启自动拉取与云端同步' : '当前仅在本地目录运行';
+  }
+
+  renderWorkspaceSelector();
+
+  if (btnGlobalPull && btnGlobalSync) {
+    const isLocal = ov?.mode === 'local';
+    const noRemote = Boolean(ov && isLocal && !ov.sync_branch && !ov.branch);
+    btnGlobalPull.classList.toggle('is-dimmed', Boolean(isLocal));
+    btnGlobalSync.classList.toggle('is-dimmed', Boolean(isLocal));
+    btnGlobalPull.title = noRemote
+      ? '纯本地模式（未连接 Git 仓库）'
+      : isLocal
+        ? '当前为纯本地模式，点击仍可手动拉取云端数据'
+        : '从 GitHub 合并最新云端日报、运行记录与反馈（不动本地代码）';
+    btnGlobalSync.title = noRemote
+      ? '纯本地模式（未连接 Git 仓库）'
+      : isLocal
+        ? '当前为纯本地模式，点击仍可手动推送配置'
+        : '将本地配置、Zotero 清单与论文反馈推送到 GitHub（不推送代码）';
+  }
+
   if (state.errors.overview && !ov) {
     overviewStrip.replaceChildren(
-      el('span', { class: 'ov-item', style: { color: 'var(--err)' } },
+      el('span', { class: 'ov-item', style: { color: 'var(--err)' }, title: state.errors.overview },
         el('span', { class: 'dot dot-err' }),
-        `服务离线：${state.errors.overview}`,
+        el('span', { class: 'ov-text' }, '服务离线'),
       ),
     );
     return;
@@ -162,26 +298,37 @@ function renderOverview() {
     : Number(ov.active_jobs || state.jobs.filter(isJobActive).length || 0);
 
   const items = [
-    el('span', { class: 'ov-item mono', title: ov.sync_branch ? `本地 Git 分支（远端 ${ov.sync_branch}）；详情见「运行与同步」` : '当前本地 Git 分支' },
-      el('span', { class: `dot ${ov.dirty ? 'dot-warn' : 'dot-ok'}` }),
-      ov.branch || 'Git 未连接',
+    el('span', {
+      class: 'ov-item mono',
+      title: ov.sync_branch ? `本地 Git 分支（远端 ${ov.sync_branch}）` : '当前本地 Git 分支',
+    },
+      el('span', { class: `dot ${ov.branch ? (ov.dirty ? 'dot-warn' : 'dot-ok') : 'dot-muted'}` }),
+      el('span', { class: 'ov-text' }, ov.branch || 'Git 未连接'),
     ),
   ];
 
   const lastAt = typeof ov.last_run === 'object' && ov.last_run !== null ? ov.last_run.at : ov.last_run;
   if (lastAt) {
-    items.push(el('span', { class: 'ov-item num', title: '最近一次雷达运行时间' }, `最近运行 ${formatTime(lastAt)}`));
+    items.push(
+      el('span', { class: 'ov-item num', title: `最近运行：${formatTime(lastAt)}` },
+        el('span', { class: 'ov-text' }, `运行 ${formatTime(lastAt)}`),
+      ),
+    );
   }
 
   if (ov.manifest_at) {
-    items.push(el('span', { class: 'ov-item num', title: '本地 Zotero 脱敏清单导出时间' }, `Zotero ${formatTime(ov.manifest_at)}`));
+    items.push(
+      el('span', { class: 'ov-item num', title: `Zotero 清单导出：${formatTime(ov.manifest_at)}` },
+        el('span', { class: 'ov-text' }, `Zotero ${formatTime(ov.manifest_at)}`),
+      ),
+    );
   }
 
   overviewStrip.replaceChildren(...items);
 
   if (activeCount > 0) {
     btnGlobalJobs.classList.remove('hidden');
-    btnGlobalJobsText.textContent = `${activeCount} 个任务运行中`;
+    btnGlobalJobsText.textContent = `${activeCount} 个任务`;
   } else {
     btnGlobalJobs.classList.add('hidden');
   }
@@ -193,7 +340,9 @@ function updateNavBadges() {
   const wlBadge = document.getElementById('nav-badge-watchlist');
   const cfgDot = document.getElementById('nav-badge-config');
 
-  const unread = (state.papers || []).filter((p) => !p.read).length;
+  const unread = (state.papers && state.papers.length)
+    ? state.papers.filter((p) => (p.inbox_state || 'active') === 'active' && !p.read).length
+    : Number(state.overview?.counts?.unread || 0);
   if (unread > 0) {
     papersBadge.textContent = String(unread);
     papersBadge.classList.remove('hidden');
@@ -223,7 +372,12 @@ function updateNavBadges() {
   document.querySelectorAll('.nav-tab').forEach((btn) => {
     const active = btn.dataset.tab === state.tab;
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    btn.classList.toggle('is-active', active);
   });
+
+  if (topbarTitle) {
+    topbarTitle.textContent = TAB_LABELS[state.tab] || 'Paper Radar';
+  }
 }
 
 function renderGlobalBanner() {
@@ -257,6 +411,7 @@ function rerender(fromBackgroundPoll = false) {
 
   const ctx = { state, actions };
   if (state.tab === 'papers') renderPapersView(viewRoot, ctx);
+  else if (state.tab === 'adhoc') renderAdhocView(viewRoot, ctx);
   else if (state.tab === 'downloads') renderDownloadsView(viewRoot, ctx);
   else if (state.tab === 'zotero') renderZoteroView(viewRoot, ctx);
   else if (state.tab === 'watchlist') renderWatchlistView(viewRoot, ctx);
@@ -278,7 +433,143 @@ async function loadOverview(force = false) {
   } finally {
     state.loading.overview = false;
     renderOverview();
+    updateNavBadges();
     renderGlobalBanner();
+  }
+}
+
+async function loadWorkspaces(force = false) {
+  if (state.loading.workspaces && !force) return;
+  state.loading.workspaces = true;
+  try {
+    state.workspaces = await api.getWorkspaces();
+    state.errors.workspaces = null;
+  } catch (err) {
+    state.errors.workspaces = err.message;
+  } finally {
+    state.loading.workspaces = false;
+    renderWorkspaceSelector();
+    if (state.tab === 'settings') rerender(true);
+  }
+}
+
+async function switchWorkspace(id) {
+  if (!id) return;
+  const activeId = state.workspaces?.active_id;
+  if (id === activeId) return;
+
+  if (state.configDirty && !window.confirm('当前研究方向有未保存修改，切换工作区将丢弃未保存内容，是否继续？')) {
+    renderWorkspaceSelector();
+    return;
+  }
+
+  if (workspaceSelect) workspaceSelect.disabled = true;
+  try {
+    const res = await api.postSwitchWorkspace(id);
+
+    // Clear all workspace-scoped cached state
+    state.papers = [];
+    state.zotero = null;
+    state.zoteroDraft = null;
+    state.zoteroDirty = false;
+    state.zoteroFilter = '';
+    state.zoteroCollapsed = new Set();
+    state.watchlist = null;
+    state.config = null;
+    state.configBase = null;
+    state.configDraft = null;
+    state.configRevision = undefined;
+    state.configDirty = false;
+    state.configValidation = null;
+    state.configTopicDir = '';
+    state.expandedTopicKeys = new Set();
+    state.runs = null;
+    state.githubCI = null;
+    state.githubProxy = null;
+    state.githubCron = null;
+    state.githubAccounts = null;
+    state.secrets = null;
+    state.secretsDraft = {};
+    state.evalCases = null;
+    state.interestsProfile = null;
+    state.downloadStats = null;
+    state.downloadProviders = null;
+    state.maintenanceStats = null;
+    state.adhocList = null;
+    state.adhocActiveId = null;
+    state.adhocActive = null;
+    state.adhocSelectedKeys = new Set();
+    state.activePaperKey = null;
+    state.lastCheckedPaperKey = null;
+    state.selectedKeys = new Set();
+    state.expandedPapers = new Set();
+    state.expandedJobLogs = new Set();
+    state.trackedActiveJobIds = new Set();
+    state.errors = {};
+
+    if (Array.isArray(res?.workspaces)) {
+      state.workspaces = {
+        active_id: res.active?.id || id,
+        workspaces: res.workspaces,
+      };
+    }
+
+    await Promise.allSettled([
+      loadOverview(true),
+      loadWorkspaces(true),
+      loadPreferences(true),
+      loadJobs(true),
+      loadConfig(true),
+    ]);
+
+    navigate(state.tab, false);
+    const label = res?.active?.name || id;
+    toast(`已切换工作区：${label}`, 'ok');
+  } catch (err) {
+    toast(`切换工作区失败：${err.message}`, 'err');
+    renderWorkspaceSelector();
+  } finally {
+    if (workspaceSelect) workspaceSelect.disabled = false;
+  }
+}
+
+async function loadPreferences(force = false) {
+  if (state.loading.preferences && !force) return;
+  state.loading.preferences = true;
+  try {
+    const prefs = await api.getPreferences();
+    if (prefs && typeof prefs === 'object') {
+      state.preferences = { ...state.preferences, ...prefs };
+      writeStoredDensity(state.preferences.inbox_density);
+    }
+    state.errors.preferences = null;
+  } catch (err) {
+    state.errors.preferences = err.message;
+  } finally {
+    state.loading.preferences = false;
+    rerender(true);
+  }
+}
+
+async function updatePreferences(patch) {
+  if (!patch || typeof patch !== 'object') return;
+  const prev = { ...state.preferences };
+  state.preferences = { ...state.preferences, ...patch };
+  if (patch.inbox_density) writeStoredDensity(patch.inbox_density);
+  rerender();
+
+  try {
+    const saved = await api.putPreferences(patch);
+    if (saved && typeof saved === 'object') {
+      state.preferences = { ...state.preferences, ...saved };
+      writeStoredDensity(state.preferences.inbox_density);
+    }
+    rerender(true);
+  } catch (err) {
+    state.preferences = prev;
+    writeStoredDensity(prev.inbox_density);
+    toast(`保存偏好失败：${err.message}`, 'err');
+    rerender();
   }
 }
 
@@ -342,8 +633,15 @@ async function loadZotero(force = false) {
       const opts = res.options || {};
       state.zoteroDraft = {
         exclude: Array.isArray(opts.exclude) ? [...opts.exclude] : [],
+        dedup_exclude: Array.isArray(opts.dedup_exclude) ? [...opts.dedup_exclude] : [],
         collection_topics: opts.collection_topics && typeof opts.collection_topics === 'object'
-          ? { ...opts.collection_topics }
+          ? deepClone(opts.collection_topics)
+          : {},
+        negative_collection_topics: opts.negative_collection_topics && typeof opts.negative_collection_topics === 'object'
+          ? deepClone(opts.negative_collection_topics)
+          : {},
+        collection_roles: opts.collection_roles && typeof opts.collection_roles === 'object'
+          ? deepClone(opts.collection_roles)
           : {},
         auto_sync_minutes: Number(opts.auto_sync_minutes ?? 0),
       };
@@ -396,6 +694,113 @@ async function loadConfig(force = false) {
   }
 }
 
+async function loadInterestsProfile(force = false) {
+  if (state.loading.interestsProfile && !force) return;
+  state.loading.interestsProfile = true;
+  if (!state.interestsProfile) rerender(true);
+  try {
+    state.interestsProfile = await api.getInterestsProfile();
+    state.errors.interestsProfile = null;
+  } catch (err) {
+    state.errors.interestsProfile = err.message;
+  } finally {
+    state.loading.interestsProfile = false;
+    rerender(true);
+  }
+}
+
+async function loadDownloadStats(force = false) {
+  if (state.loading.downloadStats && !force) return;
+  state.loading.downloadStats = true;
+  try {
+    state.downloadStats = await api.getDownloadStats();
+    state.errors.downloadStats = null;
+  } catch (err) {
+    state.errors.downloadStats = err.message;
+  } finally {
+    state.loading.downloadStats = false;
+    rerender(true);
+  }
+}
+
+async function loadDownloadProviders(force = false) {
+  if (state.loading.downloadProviders && !force) return;
+  state.loading.downloadProviders = true;
+  try {
+    state.downloadProviders = await api.getDownloadProviders();
+    state.errors.downloadProviders = null;
+  } catch (err) {
+    state.errors.downloadProviders = err.message;
+  } finally {
+    state.loading.downloadProviders = false;
+    rerender(true);
+  }
+}
+
+async function loadGitHubAccounts(force = false) {
+  if (state.loading.githubAccounts && !force) return;
+  state.loading.githubAccounts = true;
+  try {
+    state.githubAccounts = await api.getGitHubAccounts();
+    state.errors.githubAccounts = null;
+  } catch (err) {
+    state.errors.githubAccounts = err.message;
+  } finally {
+    state.loading.githubAccounts = false;
+    rerender(true);
+  }
+}
+
+async function loadMaintenanceStats(force = false) {
+  if (state.loading.maintenanceStats && !force) return;
+  state.loading.maintenanceStats = true;
+  try {
+    state.maintenanceStats = await api.getMaintenanceStats();
+    state.errors.maintenanceStats = null;
+  } catch (err) {
+    state.errors.maintenanceStats = err.message;
+  } finally {
+    state.loading.maintenanceStats = false;
+    rerender(true);
+  }
+}
+
+async function loadAdhocList(force = false) {
+  if (state.loading.adhocList && !force) return;
+  state.loading.adhocList = true;
+  if (!state.adhocList) rerender();
+  try {
+    const res = await api.getAdhocSearches();
+    const list = Array.isArray(res?.searches) ? res.searches : (Array.isArray(res) ? res : []);
+    state.adhocList = list;
+    state.errors.adhocList = null;
+    if (!state.adhocActiveId && list.length && list[0]?.id) {
+      loadAdhocDetail(list[0].id);
+    }
+  } catch (err) {
+    state.errors.adhocList = err.message;
+  } finally {
+    state.loading.adhocList = false;
+    rerender();
+  }
+}
+
+async function loadAdhocDetail(id) {
+  if (!id) return;
+  state.adhocActiveId = id;
+  state.loading.adhocActive = true;
+  rerender();
+  try {
+    state.adhocActive = await api.getAdhocSearch(id);
+    state.errors.adhocActive = null;
+  } catch (err) {
+    state.errors.adhocActive = err.message;
+  } finally {
+    state.loading.adhocActive = false;
+    rerender();
+  }
+}
+
 async function loadRuns(force = false) {
   if (state.loading.runs && !force) return;
   state.loading.runs = true;
@@ -443,7 +848,6 @@ async function loadSecrets(silent = false, refreshCloud = false) {
     }
   };
   try {
-    // Phase 1: instant local .env + Python/Git status (<10ms)
     if (!state.secrets || !refreshCloud) {
       const fast = await api.getSecrets(false, false);
       applyData({
@@ -455,7 +859,6 @@ async function loadSecrets(silent = false, refreshCloud = false) {
       state.loading.secrets = false;
       rerender(true);
     }
-    // Phase 2: non-blocking GitHub Actions secrets check (cached 60s server-side)
     if (!state.secrets?.github_checked || refreshCloud) {
       state.loading.secretsCloud = true;
       rerender(true);
@@ -480,6 +883,163 @@ async function loadEvalCases() {
   }
 }
 
+// ---------- Workspace Management Modal ----------
+
+function openWorkspaceModal() {
+  if (!state.workspaces) loadWorkspaces(true);
+
+  const list = Array.isArray(state.workspaces?.workspaces) ? state.workspaces.workspaces : [];
+  let nameVal = '';
+  let pathVal = '';
+  let modeVal = 'local';
+  let descVal = '';
+  let initVal = true;
+
+  const listContainer = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '16px' } },
+    ...(list.length ? list.map((w) => el('div', {
+      style: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '10px',
+        padding: '10px 12px',
+        border: `1px solid ${w.is_active ? '#BFDBFE' : 'var(--border)'}`,
+        borderRadius: 'var(--radius-md)',
+        background: w.is_active ? 'var(--accent-soft)' : 'var(--surface-hover)',
+      },
+    },
+      el('div', { style: { minWidth: '0', flex: '1' } },
+        el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+          el('strong', { style: { fontSize: '13.5px' } }, w.name || w.id),
+          el('span', { class: `badge ${w.mode === 'hybrid' ? 'badge-accent' : ''}` }, w.mode === 'hybrid' ? '云端协同' : '纯本地'),
+          w.is_active ? el('span', { class: 'badge badge-ok' }, '当前') : null,
+        ),
+        el('div', { class: 'mono meta-muted', style: { fontSize: '11.5px', marginTop: '3px', overflowWrap: 'anywhere' } }, w.config_path),
+      ),
+      el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexShrink: '0' } },
+        !w.is_active ? el('button', {
+          type: 'button',
+          class: 'btn btn-secondary btn-xs',
+          onclick: async () => {
+            closeModal();
+            await switchWorkspace(w.id);
+          },
+        }, '切换') : null,
+        !w.is_active ? el('button', {
+          type: 'button',
+          class: 'btn btn-danger btn-xs',
+          onclick: async () => {
+            try {
+              await api.deleteWorkspace(w.id);
+              await loadWorkspaces(true);
+              toast(`已移除工作区：${w.name}`, 'ok');
+              openWorkspaceModal();
+            } catch (err) {
+              toast(`移除失败：${err.message}`, 'err');
+            }
+          },
+        }, '移除') : null,
+      ),
+    )) : [el('p', { class: 'meta-muted' }, '暂无工作区记录')]),
+  );
+
+  const submitBtn = el('button', { type: 'button', class: 'btn btn-primary btn-sm' }, '创建工作区');
+  const form = el('div', { style: { borderTop: '1px solid var(--border)', paddingTop: '14px' } },
+    el('h3', { style: { margin: '0 0 10px', fontSize: '13.5px', fontWeight: '600' } }, '新建工作区'),
+    el('div', { class: 'grid-2' },
+      el('div', { class: 'field' },
+        el('label', { class: 'field-label' }, '名称'),
+        el('input', {
+          type: 'text',
+          class: 'input input-sm',
+          placeholder: '例如：课题组 / 医疗方向',
+          oninput: (e) => { nameVal = e.target.value; },
+        }),
+      ),
+      el('div', { class: 'field' },
+        el('label', { class: 'field-label' }, '运行模式'),
+        el('select', {
+          class: 'select select-sm',
+          value: modeVal,
+          onchange: (e) => { modeVal = e.target.value; },
+        },
+          el('option', { value: 'local' }, '纯本地'),
+          el('option', { value: 'hybrid' }, '云端协同'),
+        ),
+      ),
+    ),
+    el('div', { class: 'field' },
+      el('label', { class: 'field-label' }, '配置文件路径'),
+      el('input', {
+        type: 'text',
+        class: 'input input-sm mono',
+        placeholder: '~/workspaces/lab/config.yaml',
+        oninput: (e) => { pathVal = e.target.value; },
+      }),
+    ),
+    el('div', { class: 'field' },
+      el('label', { class: 'field-label' }, '说明（可选）'),
+      el('input', {
+        type: 'text',
+        class: 'input input-sm',
+        placeholder: '工作区用途备注',
+        oninput: (e) => { descVal = e.target.value; },
+      }),
+    ),
+    el('label', { style: { display: 'flex', alignItems: 'center', gap: '7px', fontSize: '12.5px', marginBottom: '12px', cursor: 'pointer' } },
+      el('input', {
+        type: 'checkbox',
+        checked: initVal,
+        onchange: (e) => { initVal = e.target.checked; },
+      }),
+      '路径不存在时自动初始化基础配置',
+    ),
+    submitBtn,
+  );
+
+  submitBtn.addEventListener('click', async () => {
+    if (!nameVal.trim() || !pathVal.trim()) {
+      toast('请填写名称和配置文件路径', 'warn');
+      return;
+    }
+    submitBtn.disabled = true;
+    try {
+      const res = await api.postWorkspace({
+        name: nameVal.trim(),
+        config_path: pathVal.trim(),
+        mode: modeVal,
+        description: descVal.trim(),
+        initialize: initVal,
+      });
+      await loadWorkspaces(true);
+      toast(`已创建工作区：${res?.workspace?.name || nameVal.trim()}`, 'ok');
+      if (res?.workspace?.id) {
+        closeModal();
+        await switchWorkspace(res.workspace.id);
+      } else {
+        openWorkspaceModal();
+      }
+    } catch (err) {
+      toast(`创建失败：${err.message}`, 'err');
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  const body = el('div', null, listContainer, form);
+  const gotoSettingsBtn = el('button', {
+    type: 'button',
+    class: 'btn btn-ghost btn-sm',
+    onclick: () => {
+      closeModal();
+      state.settingsSubtab = 'workspaces';
+      navigate('settings');
+    },
+  }, '在系统设置中管理');
+
+  openModal('工作区管理', body, [gotoSettingsBtn]);
+}
+
 // ---------- Job Tracking & Completion Hooks ----------
 
 function trackJobs(jobs) {
@@ -500,6 +1060,7 @@ function handleJobTransitions(latestJobs) {
   let completedZotero = false;
   let completedWatchlist = false;
   let completedRunOrGit = false;
+  let completedAdhocId = null;
 
   for (const j of latestJobs) {
     if (isJobActive(j)) {
@@ -516,7 +1077,7 @@ function handleJobTransitions(latestJobs) {
     const ok = ['succeeded', 'success', 'completed', 'done', 'downloaded', 'open_access_downloaded'].includes(st);
     const item = job.kind === 'fetch' ? job.result?.items?.[0] : null;
     if (item?.status === 'carsi_waiting_user') {
-      toast('需要校园网认证，登录后可在下载队列重试', 'warn');
+      toast('需要校园网认证，登录后可在下载管理重试', 'warn');
     } else if (item?.status === 'no_authorized_pdf_found') {
       toast('未找到可下载的全文', 'warn');
     } else if (job.kind === 'github_ci' && ok && job.result?.submitted) {
@@ -526,6 +1087,9 @@ function handleJobTransitions(latestJobs) {
     }
 
     if (['fetch', 'pdf_fetch'].includes(job.kind)) completedFetch = true;
+    else if (job.kind === 'adhoc_search' && ok && job.result?.search_id) {
+      completedAdhocId = job.result.search_id;
+    }
     else if (job.kind === 'zotero_sync') completedZotero = true;
     else if (job.kind === 'watchlist_refresh') completedWatchlist = true;
     else if (job.kind === 'github_ci') {
@@ -538,8 +1102,18 @@ function handleJobTransitions(latestJobs) {
     else if (['run', 'eval', 'git_pull', 'git_sync', 'schedule'].includes(job.kind)) completedRunOrGit = true;
   }
 
-  if (completedFetch) loadPapers(true);
-  if (completedZotero) { loadOverview(true); if (state.tab === 'zotero') loadZotero(); }
+  if (completedFetch) {
+    loadPapers(true);
+    if (state.downloadStats !== null || state.tab === 'downloads') loadDownloadStats(true);
+  }
+  if (completedAdhocId) {
+    loadAdhocList(true);
+    loadAdhocDetail(completedAdhocId);
+  }
+  if (completedZotero) {
+    loadOverview(true);
+    if (state.tab === 'zotero') loadZotero();
+  }
   if (completedWatchlist && state.watchlist) loadWatchlist(true);
   if (completedRunOrGit) {
     loadOverview(true);
@@ -594,32 +1168,46 @@ async function gitSync() {
 function navigate(tab, updateHash = true) {
   const next = VALID_TABS.has(tab) ? tab : 'papers';
   state.tab = next;
+  setSidebarOpen(false);
+
   if (updateHash && window.location.hash !== `#${next}`) {
     window.location.hash = `#${next}`;
   }
   rerender();
 
   if (next === 'papers' && !state.papers.length) loadPapers();
-  if (next === 'downloads') loadJobs(true);
-  if (next === 'zotero') {
-    if (!state.zotero) loadZotero();
-    if (!state.config) loadConfig();
+  if (next === 'adhoc' && !state.adhocList) loadAdhocList();
+  if (next === 'downloads') {
+    loadJobs(true);
+    loadDownloadStats(true);
+    if (!state.downloadProviders) loadDownloadProviders();
   }
   if (next === 'watchlist' && !state.watchlist) loadWatchlist();
   if (next === 'config') {
     if (!state.configDraft) loadConfig();
+    if (!state.interestsProfile) loadInterestsProfile();
+    if (!state.evalCases) loadEvalCases();
     if (state.configSubtab === 'recall' && !state.runs) loadRuns();
   }
-  if (next === 'settings') {
-    if (!state.secrets) loadSecrets();
-    if (!state.configDraft) loadConfig();
+  if (next === 'zotero') {
+    if (!state.zotero) loadZotero();
+    if (!state.config) loadConfig();
   }
   if (next === 'ops') {
     loadGitHub();
     loadOverview(true);
     loadRuns(true);
     loadJobs(true);
+    if (!state.configDraft) loadConfig();
     if (!state.evalCases) loadEvalCases();
+  }
+  if (next === 'settings') {
+    if (!state.secrets) loadSecrets();
+    if (!state.configDraft) loadConfig();
+    if (!state.githubAccounts) loadGitHubAccounts();
+    if (!state.maintenanceStats) loadMaintenanceStats();
+    if (!state.workspaces) loadWorkspaces();
+    loadPreferences();
   }
 }
 
@@ -631,14 +1219,27 @@ const actions = {
   closeModal,
   topicLabel,
   updateNavBadges,
+  setSidebarOpen,
   trackJobs,
   refreshSingleJob,
   loadOverview,
+  loadWorkspaces,
+  switchWorkspace,
+  openWorkspaceModal,
+  loadPreferences,
+  updatePreferences,
   loadPapers,
   loadJobs,
   loadZotero,
   loadWatchlist,
   loadConfig,
+  loadInterestsProfile,
+  loadDownloadStats,
+  loadDownloadProviders,
+  loadGitHubAccounts,
+  loadMaintenanceStats,
+  loadAdhocList,
+  loadAdhocDetail,
   loadRuns,
   loadGitHub,
   loadSecrets,
@@ -651,6 +1252,21 @@ function bindGlobalEvents() {
   document.querySelectorAll('.nav-tab').forEach((btn) => {
     btn.addEventListener('click', () => navigate(btn.dataset.tab));
   });
+
+  if (workspaceSelect) {
+    workspaceSelect.addEventListener('change', (e) => {
+      switchWorkspace(e.target.value);
+    });
+  }
+  if (btnWorkspaceAdd) {
+    btnWorkspaceAdd.addEventListener('click', openWorkspaceModal);
+  }
+  if (btnSidebarToggle) {
+    btnSidebarToggle.addEventListener('click', () => setSidebarOpen(!state.sidebarOpen));
+  }
+  if (sidebarBackdrop) {
+    sidebarBackdrop.addEventListener('click', () => setSidebarOpen(false));
+  }
 
   btnGlobalJobs.addEventListener('click', () => navigate('downloads'));
   btnGlobalPull.addEventListener('click', () => gitPull(false));
@@ -674,6 +1290,10 @@ function bindGlobalEvents() {
   });
 
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.sidebarOpen) {
+      setSidebarOpen(false);
+      return;
+    }
     if (modalBackdrop.open || e.isComposing) return;
     if (e.key === '/' && state.tab === 'papers') {
       const tag = document.activeElement?.tagName;
@@ -691,14 +1311,21 @@ function bindGlobalEvents() {
 function init() {
   bindGlobalEvents();
   const header = document.querySelector('.topbar');
-  new ResizeObserver(() => document.documentElement.style.setProperty('--header-h',
-    `${Math.ceil(header.getBoundingClientRect().height)}px`)).observe(header);
+  if (header) {
+    new ResizeObserver(() => {
+      const h = Math.ceil(header.getBoundingClientRect().height);
+      document.documentElement.style.setProperty('--header-h', `${h}px`);
+      document.documentElement.style.setProperty('--topbar-h', `${h}px`);
+    }).observe(header);
+  }
   const initialHash = window.location.hash.replace(/^#/, '');
   const initialTab = VALID_TABS.has(initialHash) ? initialHash : 'papers';
 
   navigate(initialTab, false);
-  // Preload lightweight shared state so topic names, watchlist badges, and job status work immediately
+  // Preload lightweight shared state so workspace, preferences, topic names, and job status work immediately
   loadOverview();
+  loadWorkspaces();
+  loadPreferences();
   loadJobs();
   loadConfig();
   loadWatchlist();

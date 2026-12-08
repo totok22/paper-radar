@@ -22,6 +22,7 @@ from ..pdf import pdf_button_label
 
 log = logging.getLogger("paper_radar")
 COLORS = {"运动规划": "blue", "运动控制": "green", "场景生成": "orange"}
+DEFAULT_COLOR = "purple"
 
 
 def sign(secret: str, ts: int) -> str:
@@ -81,12 +82,14 @@ def paper_md(i: int, p, topics) -> str:
         dims = f" · 相关{L['relevance']:.0f}/新颖{L['novelty']:.0f}/实验{L['rigor']:.0f}"
     topic = t.name if t else p.best_topic
     authors = ", ".join(p.authors[:3]) + (" 等" if len(p.authors) > 3 else "")
-    lines = [
-        f"{badge} **{i}. [{p.title}]({p.link})**",
-        f"<font color='grey'>{topic} · {p.published} · {authors}</font>",
+    lines = [f"{badge} **{i}. [{p.title}]({p.link})**"]
+    metadata = " · ".join(field for field in (topic, p.published, authors) if field)
+    if metadata:
+        lines.append(f"<font color='grey'>{metadata}</font>")
+    lines.extend([
         f"**分数 {score:.1f}**{dims}  {' '.join(flags)}".rstrip(),
         f"📝 {tldr}",
-    ]
+    ])
     if L.get("reason"):
         lines.append(f"💡 {sanitize_text(L['reason'])[:120]}")
     for evidence in (p.signals.get("citation_context") or [])[:3]:
@@ -110,7 +113,7 @@ def _card(direction: str, elements: list, date_str: str, n_papers: int, part: st
     title = f"📡 Paper Radar {date_str} · {direction}（{n_papers}）{part}"
     return {"msg_type": "interactive", "card": {
         "config": {"wide_screen_mode": True},
-        "header": {"template": COLORS.get(direction, "purple"),
+        "header": {"template": COLORS.get(direction, DEFAULT_COLOR),
                    "title": {"tag": "plain_text", "content": title[:120]}},
         "elements": elements,
     }}
@@ -122,7 +125,9 @@ def _note(stats: dict) -> dict:
             f" · {stats.get('scorer', '')}"}]}
 
 
-def build_cards(grouped: dict, topics, date_str: str, stats: dict, max_bytes: int = 18000) -> list[dict]:
+def build_cards(
+    grouped: dict, topics, date_str: str, stats: dict, max_bytes: int = 18000, *, include_empty: bool = False,
+) -> list[dict]:
     cards = []
     idx = 1
     for direction, papers in grouped.items():
@@ -132,11 +137,10 @@ def build_cards(grouped: dict, topics, date_str: str, stats: dict, max_bytes: in
         cur_els: list[dict] = []
         cur_n = 0
         for p in papers:
-            block = [
-                {"tag": "markdown", "content": paper_md(idx, p, topics)},
-                {"tag": "action", "actions": _buttons(p)},
-                {"tag": "hr"},
-            ]
+            block = [{"tag": "markdown", "content": paper_md(idx, p, topics)}]
+            if actions := _buttons(p):
+                block.append({"tag": "action", "actions": actions})
+            block.append({"tag": "hr"})
             idx += 1
             trial = cur_els + block
             blob = _card(direction, trial + [_note(stats)], date_str, cur_n + 1, "")
@@ -154,6 +158,9 @@ def build_cards(grouped: dict, topics, date_str: str, stats: dict, max_bytes: in
             # recount papers in this chunk by hr tags
             n_here = sum(1 for e in els if e.get("tag") == "hr")
             cards.append(_card(direction, els + [_note(stats)], date_str, n_here, part))
+    if not cards and include_empty:
+        elements = [{"tag": "markdown", "content": "本次运行未筛选出新论文。"}, _note(stats)]
+        cards.append(_card("运行概览", elements, date_str, 0, ""))
     return cards
 
 

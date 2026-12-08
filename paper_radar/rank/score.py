@@ -141,16 +141,19 @@ def prefilter(papers, topics, ecfg: dict, top_k: int, store=None,
     ]
     groups = [_seed_texts(t, max_seeds) for t in tlist]
     seed_flat = [s for g in groups for s in g]
-    neg_rows = negatives
+    has_neg = np.array([bool(x) for x in negatives], dtype=bool)
+    neg_rows = [text for text in negatives if text]
     texts = profiles + neg_rows + seed_flat + [p.text for p in papers]
     X = emb.encode(texts)
     nT = len(tlist)
+    neg_end = nT + len(neg_rows)
     T = X[:nT]
-    N = X[nT:2 * nT]
-    S = X[2 * nT:2 * nT + len(seed_flat)]
-    P = X[2 * nT + len(seed_flat):]
+    N = X[nT:neg_end]
+    S = X[neg_end:neg_end + len(seed_flat)]
+    P = X[neg_end + len(seed_flat):]
     sim_profile = P @ T.T
-    sim_neg = P @ N.T
+    sim_neg = np.zeros_like(sim_profile)
+    sim_neg[:, has_neg] = P @ N.T
     seed_mean = np.full_like(sim_profile, np.nan)
     offset = 0
     for j, group in enumerate(groups):
@@ -161,7 +164,6 @@ def prefilter(papers, topics, ecfg: dict, top_k: int, store=None,
         k = min(3, seed_sim.shape[1])
         seed_mean[:, j] = np.sort(seed_sim, axis=1)[:, -k:].mean(axis=1)
         offset += len(group)
-    has_neg = np.array([True] * len(negatives))
     sim = blend_scores(sim_profile, seed_mean, sim_neg, has_neg, float(ecfg.get("negative_weight", 0.5)))
     z = calibrate(sim)
     from .signals import in_domain

@@ -292,8 +292,8 @@ class Console:
             cases = raw.get("cases") if isinstance(raw, dict) and isinstance(raw.get("cases"), list) else []
             return {"cases": cases, "domain_enabled": bool((self.config().get("domain") or {}).get("enabled", True))}
         cases = body.get("cases")
-        if not isinstance(cases, list) or len(cases) > 100:
-            raise ConfigError("cases 须为列表，最多 100 条")
+        if not isinstance(cases, list) or len(cases) > 500:
+            raise ConfigError("cases 须为列表，最多 500 条")
         cleaned = []
         for idx, item in enumerate(cases, 1):
             if not isinstance(item, dict):
@@ -430,7 +430,7 @@ class Console:
         return {"papers": result}
 
     def update_paper_state(self, body):
-        keys = _array(body.get("keys"), "论文 key", maximum=500)
+        keys = _array(body.get("keys"), "论文 key", maximum=2000)
         state, cleared = body.get("inbox_state"), body.get("dedup_cleared")
         if "inbox_state" in body and (not isinstance(state, str) or state not in INBOX_STATES):
             raise ConfigError("inbox_state 须为 active、archived 或 hidden")
@@ -629,7 +629,7 @@ class Console:
 
     def adhoc_to_inbox(self, search_id, body):
         record = self.adhoc_record(search_id)
-        keys = _array(body["keys"], "论文 key", maximum=50) if "keys" in body else None
+        keys = _array(body["keys"], "论文 key", maximum=200) if "keys" in body else None
         papers = self.adhoc.papers_as_push_rows(record, keys)
         with self.store() as store:
             store.mark_pushed(papers, delivery="adhoc")
@@ -645,8 +645,8 @@ class Console:
         return self.editor.add_topic(draft)
 
     def fetch(self, body):
-        keys = _array(body.get("keys", []), "论文 key", maximum=50)
-        targets = _array(body.get("targets", []), "下载目标", maximum=50)
+        keys = _array(body.get("keys", []), "论文 key", maximum=100)
+        targets = _array(body.get("targets", []), "下载目标", maximum=100)
         identifiers = dict.fromkeys([*keys, *targets])
         known_papers = {}
         if "paper" in body:
@@ -778,6 +778,9 @@ class Console:
         channel = (query.get("channel") or ["stable"])[0]
         # Releases belong to the installed source checkout, not the workspace config dir.
         return release_update.check_update(channel, proxy=self.options().get("github_proxy"))
+
+    def changelog(self):
+        return {"entries": release_update.read_changelog()}
 
     def update_apply(self, body):
         channel, tag, revision = body.get("channel"), body.get("tag"), body.get("revision")
@@ -1103,6 +1106,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/watchlist": app.watchlist, "/api/zotero/tree": app.zotero_tree,
             "/api/github/ci": app.github_status, "/api/github/proxy": app.github_proxy,
             "/api/update": lambda: app.update_check(query),
+            "/api/changelog": app.changelog,
             "/api/secrets": lambda: app.secrets_status(
                 include_github=(query.get("cloud", ["1"])[0] != "0"),
                 force_github=(query.get("refresh", ["0"])[0] == "1"),
@@ -1205,7 +1209,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(app.watchlist())
             return
         if path == "/api/export":
-            keys = _array(body.get("keys", []), "论文 key", maximum=500)
+            keys = _array(body.get("keys", []), "论文 key", maximum=2000)
             if not keys:
                 raise ConfigError("请选择要导出的论文")
             fmt = body.get("format")

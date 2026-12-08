@@ -1,5 +1,5 @@
 import {
-  api, el, setChildren, icon, deepClone, formatTime, isJobActive, jobKindLabel, jobStatusInfo, safeUrl,
+  api, el, setChildren, icon, deepClone, formatTime, isJobActive, jobKindLabel, jobStatusInfo, safeUrl, parseGitRepoLink,
 } from './api.js';
 
 const topicUidMap = new WeakMap();
@@ -359,6 +359,56 @@ function renderProfileOverview(draft, markDirty, ctx) {
   const profile = state.interestsProfile;
   const topics = Array.isArray(profile?.topics) ? profile.topics : [];
 
+  const directions = Array.from(new Set(topics.map((t) => t.direction).filter(Boolean)));
+  const pDir = state.profileDirFilter || '';
+  const pq = (state.profileQueryFilter || '').trim().toLowerCase();
+  const visibleTopics = topics.filter((t) => {
+    if (pDir && t.direction !== pDir) return false;
+    if (pq) {
+      const hay = [t.name, t.id, t.direction, t.description, t.query].filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(pq)) return false;
+    }
+    return true;
+  });
+
+  const filterRow = (topics.length > 4 || directions.length > 1) ? el('div', {
+    style: {
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+      gap: '8px', flexWrap: 'wrap', marginTop: '10px', paddingTop: '10px', borderTop: '1px solid var(--border)',
+    },
+  },
+    el('div', { class: 'paper-actions-group' },
+      directions.length > 1 ? el('select', {
+        class: 'select select-sm',
+        style: { width: 'auto' },
+        'aria-label': '按方向筛选兴趣画像',
+        value: pDir,
+        onchange: (e) => { state.profileDirFilter = e.target.value; actions.rerender(); },
+      },
+        el('option', { value: '' }, `全部方向 (${topics.length})`),
+        ...directions.map((d) => el('option', { value: d, selected: pDir === d }, d)),
+      ) : null,
+      topics.length > 4 ? el('input', {
+        type: 'search',
+        class: 'input input-sm',
+        style: { width: '210px' },
+        placeholder: '筛选子方向名称或关键词…',
+        value: state.profileQueryFilter || '',
+        oninput: (e) => {
+          if (e.isComposing) return;
+          state.profileQueryFilter = e.target.value;
+          actions.rerender();
+        },
+        oncompositionend: (e) => {
+          state.profileQueryFilter = e.target.value;
+          actions.rerender();
+        },
+      }) : null,
+    ),
+    el('span', { class: 'meta-muted num' },
+      (pDir || pq) ? `匹配 ${visibleTopics.length} / ${topics.length} 个子方向` : `共 ${topics.length} 个子方向`),
+  ) : null;
+
   const sourceTogglePanel = el('section', { class: 'panel', style: { padding: '11px 15px' } },
     el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' } },
       el('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px 18px' } },
@@ -405,6 +455,7 @@ function renderProfileOverview(draft, markDirty, ctx) {
         }, state.loading.interestsProfile ? '刷新中…' : '刷新画像'),
       ),
     ),
+    filterRow,
   );
 
   let cardsBody;
@@ -422,9 +473,16 @@ function renderProfileOverview(draft, markDirty, ctx) {
         el('p', null, '可在「子方向编辑」中添加研究子方向。'),
       ),
     );
+  } else if (visibleTopics.length === 0) {
+    cardsBody = el('section', { class: 'panel', style: { marginTop: '12px' } },
+      el('div', { class: 'empty-state' },
+        el('h3', null, '没有匹配的子方向'),
+        el('p', null, '尝试清空筛选条件或更换关键词。'),
+      ),
+    );
   } else {
     cardsBody = el('div', { class: 'profile-grid', style: { marginTop: '12px' } },
-      topics.map((t) => renderProfileCard(t, draft, ctx)),
+      visibleTopics.map((t) => renderProfileCard(t, draft, ctx)),
     );
   }
 
@@ -444,6 +502,32 @@ function renderProfileCard(t, draft, ctx) {
   const queries = [t.query, ...(Array.isArray(t.extra_queries) ? t.extra_queries : [])].filter(Boolean);
   const negCount = manualNeg.length + zNeg.length;
   const feedbacks = [...fbPos, ...fbNeg];
+  const listSet = state.expandedProfileLists instanceof Set
+    ? state.expandedProfileLists
+    : (state.expandedProfileLists = new Set());
+  const fbLimits = state.profileFeedbackLimits && typeof state.profileFeedbackLimits === 'object'
+    ? state.profileFeedbackLimits
+    : (state.profileFeedbackLimits = {});
+
+  const QUERY_PREVIEW_LIMIT = 6;
+  const hasMoreQueries = queries.length > QUERY_PREVIEW_LIMIT;
+  const queriesExpanded = hasMoreQueries && listSet.has(`${t.id}:queries`);
+  const visibleQueries = queriesExpanded ? queries : queries.slice(0, QUERY_PREVIEW_LIMIT);
+
+  const MANUAL_PREVIEW_LIMIT = 8;
+  const hasMoreManualPos = manualPos.length > MANUAL_PREVIEW_LIMIT;
+  const manualPosExpanded = hasMoreManualPos && listSet.has(`${t.id}:mpos`);
+  const visibleManualPos = manualPosExpanded ? manualPos : manualPos.slice(0, MANUAL_PREVIEW_LIMIT);
+
+  const hasMoreManualNeg = manualNeg.length > MANUAL_PREVIEW_LIMIT;
+  const manualNegExpanded = hasMoreManualNeg && listSet.has(`${t.id}:mneg`);
+  const visibleManualNeg = manualNegExpanded ? manualNeg : manualNeg.slice(0, MANUAL_PREVIEW_LIMIT);
+
+  const FB_PREVIEW_LIMIT = 8;
+  const FB_STEP = 24;
+  const fbLimit = Math.max(FB_PREVIEW_LIMIT, Number(fbLimits[t.id]) || FB_PREVIEW_LIMIT);
+  const shownFeedbacks = feedbacks.slice(0, fbLimit);
+  const hasMoreFeedbacks = feedbacks.length > fbLimit;
 
   return el('section', { class: 'profile-card' },
     el('div', { class: 'job-head', style: { gap: '6px' } },
@@ -458,8 +542,19 @@ function renderProfileCard(t, draft, ctx) {
       ? el('p', { class: 'meta-muted', style: { margin: '0', lineHeight: '1.52', overflowWrap: 'anywhere' } }, t.description)
       : el('p', { class: 'meta-muted', style: { margin: '0', fontStyle: 'italic' } }, '未填写语义描述'),
 
-    queries.length > 0 ? el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '5px', minWidth: '0' } },
-      queries.map((q) => el('code', { class: 'query-tag' }, q)),
+    queries.length > 0 ? el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '5px', minWidth: '0', alignItems: 'center' } },
+      visibleQueries.map((q) => el('code', { class: 'query-tag' }, q)),
+      hasMoreQueries ? el('button', {
+        type: 'button',
+        class: 'btn btn-ghost btn-xs',
+        style: { padding: '0 6px' },
+        onclick: () => {
+          const k = `${t.id}:queries`;
+          if (listSet.has(k)) listSet.delete(k);
+          else listSet.add(k);
+          actions.rerender();
+        },
+      }, queriesExpanded ? '收起检索词 ▴' : `+${queries.length - QUERY_PREVIEW_LIMIT} 条检索词 ▾`) : null,
     ) : null,
 
     // Clean borderless 4-column metric bar (no nested card boxes, no orphan character wrap)
@@ -508,66 +603,148 @@ function renderProfileCard(t, draft, ctx) {
       manualPos.length > 0 ? el('div', null,
         el('div', { class: 'field-label', style: { marginBottom: '3px', fontSize: '11.5px' } }, `手动正种子 (${manualPos.length})`),
         el('div', { style: { display: 'flex', flexDirection: 'column', gap: '2px' } },
-          manualPos.map((s) => {
+          visibleManualPos.map((s) => {
             const label = s && typeof s === 'object' ? [s.id, s.title].filter(Boolean).join(' · ') : String(s);
             return el('div', { class: 'mono meta-muted', style: { overflowWrap: 'anywhere' } }, label);
           }),
         ),
+        hasMoreManualPos ? el('button', {
+          type: 'button',
+          class: 'btn btn-ghost btn-xs',
+          style: { marginTop: '3px', padding: '0 6px' },
+          'aria-expanded': String(manualPosExpanded),
+          onclick: () => {
+            const k = `${t.id}:mpos`;
+            if (listSet.has(k)) listSet.delete(k);
+            else listSet.add(k);
+            actions.rerender();
+          },
+        }, manualPosExpanded ? '收起正种子 ▴' : `展开全部 ${manualPos.length} 条 ▾`) : null,
       ) : null,
 
       (zPos.length > 0 || zNeg.length > 0) ? el('div', null,
         el('div', { class: 'field-label', style: { marginBottom: '3px', fontSize: '11.5px' } }, `Zotero 种子 (+${zPos.length} / -${zNeg.length})`),
-        zPos.length > 0 ? el('div', { class: 'mono meta-muted', style: { overflowWrap: 'anywhere' } }, `正：${zPos.slice(0, 12).join(', ')}${zPos.length > 12 ? ` 等 ${zPos.length} 条` : ''}`) : null,
-        zNeg.length > 0 ? el('div', { class: 'mono meta-muted', style: { overflowWrap: 'anywhere' } }, `负：${zNeg.slice(0, 12).join(', ')}${zNeg.length > 12 ? ` 等 ${zNeg.length} 条` : ''}`) : null,
+        ...[
+          ['pos', '正', zPos],
+          ['neg', '负', zNeg],
+        ].map(([kind, label, items]) => {
+          if (!items.length) return null;
+          const seedSet = state.expandedZoteroSeeds instanceof Set
+            ? state.expandedZoteroSeeds
+            : (state.expandedZoteroSeeds = new Set());
+          const seedKey = `${t.id}:${kind}`;
+          const hasMore = items.length > 12;
+          const expanded = hasMore && seedSet.has(seedKey);
+          const shown = expanded ? items : items.slice(0, 12);
+          const btnId = `zotero-seeds-toggle-${String(t.id).replace(/[^a-zA-Z0-9_-]/g, '_')}-${kind}`;
+          return el('div', { style: { marginTop: kind === 'neg' && zPos.length > 0 ? '4px' : '0' } },
+            el('div', { class: 'mono meta-muted', style: { overflowWrap: 'anywhere' } },
+              `${label}：${shown.join(', ')}${!expanded && hasMore ? ' …' : ''}`),
+            hasMore ? el('button', {
+              type: 'button',
+              id: btnId,
+              class: 'btn btn-ghost btn-xs',
+              style: { marginTop: '3px', padding: '0 6px' },
+              'aria-expanded': String(expanded),
+              onclick: () => {
+                if (seedSet.has(seedKey)) seedSet.delete(seedKey);
+                else seedSet.add(seedKey);
+                actions.rerender();
+              },
+            }, expanded ? '收起种子 ▴' : `展开全部 ${items.length} 条 ▾`) : null,
+          );
+        }),
       ) : null,
 
       manualNeg.length > 0 ? el('div', null,
         el('div', { class: 'field-label', style: { marginBottom: '3px', fontSize: '11.5px' } }, `手动负样本 (${manualNeg.length})`),
         el('div', { class: 'meta-muted', style: { overflowWrap: 'anywhere' } },
-          manualNeg.map((s) => (s && typeof s === 'object' ? [s.id, s.title].filter(Boolean).join(' · ') : String(s))).join('；'),
+          `${visibleManualNeg.map((s) => (s && typeof s === 'object' ? [s.id, s.title].filter(Boolean).join(' · ') : String(s))).join('；')}${!manualNegExpanded && hasMoreManualNeg ? ' …' : ''}`,
         ),
+        hasMoreManualNeg ? el('button', {
+          type: 'button',
+          class: 'btn btn-ghost btn-xs',
+          style: { marginTop: '3px', padding: '0 6px' },
+          'aria-expanded': String(manualNegExpanded),
+          onclick: () => {
+            const k = `${t.id}:mneg`;
+            if (listSet.has(k)) listSet.delete(k);
+            else listSet.add(k);
+            actions.rerender();
+          },
+        }, manualNegExpanded ? '收起负样本 ▴' : `展开全部 ${manualNeg.length} 条 ▾`) : null,
       ) : null,
 
       el('div', null,
         el('div', { class: 'field-label', style: { marginBottom: '3px', fontSize: '11.5px' } }, `反馈记录 (${feedbacks.length})`),
         feedbacks.length === 0
           ? el('p', { class: 'meta-muted', style: { margin: '0' } }, '暂无收件箱反馈。')
-          : el('div', { style: { display: 'flex', flexDirection: 'column', gap: '5px' } },
-              feedbacks.map((fb) => {
-                const isPos = Number(fb.label) > 0;
-                return el('div', {
-                  style: {
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '8px',
-                    padding: '5px 8px',
-                    background: 'var(--surface-subtle)',
-                    borderRadius: 'var(--radius-sm)',
+          : el('div', null,
+              el('div', { style: { display: 'flex', flexDirection: 'column', gap: '5px' } },
+                shownFeedbacks.map((fb) => {
+                  const isPos = Number(fb.label) > 0;
+                  const fbDate = fb.created_at || fb.at ? String(fb.created_at || fb.at).slice(0, 10) : '';
+                  return el('div', {
+                    style: {
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      padding: '5px 8px',
+                      background: 'var(--surface-subtle)',
+                      borderRadius: 'var(--radius-sm)',
+                    },
                   },
-                },
-                  el('div', { style: { display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', minWidth: '0' } },
-                    el('span', { class: `badge ${isPos ? 'badge-ok' : 'badge-err'}` }, isPos ? '+' : '-'),
-                    fb.reason ? el('span', { class: 'badge' }, fb.reason) : null,
-                    fb.scope === 'personal' ? el('span', { class: 'badge' }, '仅本机') : null,
-                    el('span', { style: { overflowWrap: 'anywhere' } }, fb.title || fb.s2_ref || fb.key),
-                  ),
-                  el('button', {
+                    el('div', { style: { display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', minWidth: '0' } },
+                      el('span', { class: `badge ${isPos ? 'badge-ok' : 'badge-err'}` }, isPos ? '+' : '-'),
+                      fb.reason ? el('span', { class: 'badge' }, fb.reason) : null,
+                      fb.scope === 'personal' ? el('span', { class: 'badge' }, '仅本机') : null,
+                      fb.actor ? el('span', { class: 'meta-muted' }, fb.actor) : null,
+                      fbDate ? el('span', { class: 'meta-muted num' }, fbDate) : null,
+                      el('span', { style: { overflowWrap: 'anywhere' } }, fb.title || fb.s2_ref || fb.key),
+                    ),
+                    el('button', {
+                      type: 'button',
+                      class: 'btn btn-ghost btn-xs',
+                      onclick: async () => {
+                        try {
+                          await api.deleteFeedback(fb.key);
+                          actions.toast('已撤销该条反馈', 'ok');
+                          await ensureInterestsProfile(ctx, true);
+                          actions.loadPapers?.(true, true);
+                        } catch (err) {
+                          actions.toast(`撤销失败：${err.message}`, 'err');
+                        }
+                      },
+                    }, '撤销'),
+                  );
+                }),
+              ),
+              (hasMoreFeedbacks || fbLimit > FB_PREVIEW_LIMIT) ? el('div', { class: 'citation-toggle-row' },
+                el('span', { class: 'meta-muted num' }, `已显示 ${shownFeedbacks.length} / ${feedbacks.length} 条`),
+                el('div', { class: 'paper-actions-group' },
+                  hasMoreFeedbacks ? el('button', {
                     type: 'button',
                     class: 'btn btn-ghost btn-xs',
-                    onclick: async () => {
-                      try {
-                        await api.deleteFeedback(fb.key);
-                        actions.toast('已撤销该条反馈', 'ok');
-                        await ensureInterestsProfile(ctx, true);
-                        actions.loadPapers?.(true, true);
-                      } catch (err) {
-                        actions.toast(`撤销失败：${err.message}`, 'err');
-                      }
+                    onclick: () => {
+                      fbLimits[t.id] = feedbacks.length <= FB_PREVIEW_LIMIT + FB_STEP ? feedbacks.length : fbLimit + FB_STEP;
+                      actions.rerender();
                     },
-                  }, '撤销'),
-                );
-              }),
+                  }, feedbacks.length <= FB_PREVIEW_LIMIT + FB_STEP
+                    ? `展开其余 ${feedbacks.length - shownFeedbacks.length} 条 ▾`
+                    : `继续加载（还有 ${feedbacks.length - shownFeedbacks.length} 条）`) : null,
+                  hasMoreFeedbacks && feedbacks.length - shownFeedbacks.length > FB_STEP && feedbacks.length <= 200 ? el('button', {
+                    type: 'button',
+                    class: 'btn btn-ghost btn-xs',
+                    onclick: () => { fbLimits[t.id] = feedbacks.length; actions.rerender(); },
+                  }, '全部展开') : null,
+                  fbLimit > FB_PREVIEW_LIMIT ? el('button', {
+                    type: 'button',
+                    class: 'btn btn-ghost btn-xs',
+                    onclick: () => { fbLimits[t.id] = FB_PREVIEW_LIMIT; actions.rerender(); },
+                  }, '收起 ▴') : null,
+                ),
+              ) : null,
             ),
       ),
     ) : null,
@@ -1021,9 +1198,32 @@ function renderEvalCard(ctx) {
             ) : null,
             el('span', { class: 'meta-muted num' }, formatTime(latestEvalJob.created_at)),
           ),
-          latestEvalJob.result?.failed ? el('ul', { style: { margin: '6px 0 0 18px', padding: 0, color: 'var(--err)' } },
-            latestEvalJob.result.cases.filter((item) => !item.passed).map((item) => el('li', null, `${item.id || ''}: ${item.title}`)),
-          ) : null,
+          (() => {
+            const failedCases = latestEvalJob.result?.failed
+              ? (latestEvalJob.result.cases || []).filter((item) => !item.passed)
+              : [];
+            if (!failedCases.length) return null;
+            const EVAL_FAILED_LIMIT = 8;
+            const hasMoreFailed = failedCases.length > EVAL_FAILED_LIMIT;
+            const expandedFailed = hasMoreFailed && Boolean(state.evalFailedExpanded);
+            const shownFailed = expandedFailed ? failedCases : failedCases.slice(0, EVAL_FAILED_LIMIT);
+            return el('div', null,
+              el('ul', { style: { margin: '6px 0 0 18px', padding: 0, color: 'var(--err)' } },
+                shownFailed.map((item) => el('li', null, `${item.id || ''}: ${item.title}`)),
+              ),
+              hasMoreFailed ? el('button', {
+                type: 'button',
+                class: 'btn btn-ghost btn-xs',
+                style: { marginTop: '4px' },
+                onclick: () => {
+                  state.evalFailedExpanded = !state.evalFailedExpanded;
+                  actions.rerender();
+                },
+              }, expandedFailed
+                ? `收起失败项（保留前 ${EVAL_FAILED_LIMIT} 项） ▴`
+                : `展开全部 ${failedCases.length} 项失败用例 ▾`) : null,
+            );
+          })(),
           latestEvalJob.error ? el('div', { style: { color: 'var(--err)', marginTop: '4px' } }, latestEvalJob.error) : null,
         )
       : el('p', { class: 'meta-muted', style: { margin: '0' } }, '尚无自检记录。'),
@@ -1906,7 +2106,15 @@ function renderCloudSchedule(ctx) {
         ),
         ci ? el('div', { class: 'ops-cloud-meta meta-muted' },
           ci.cron?.[0] ? el('span', null, `云端当前周期 ${formatCronBeijing(ci.cron[0])}`) : null,
-          el('span', null, `${ci.repository} · ${ci.branch}${boundAccount ? ` · 账号 ${boundAccount}` : ''}`),
+          (() => {
+            const repoLink = parseGitRepoLink(ci.repository, { assumeGitHub: true });
+            return el('span', null,
+              repoLink
+                ? el('a', { href: repoLink.url, target: '_blank', rel: 'noopener noreferrer' }, repoLink.label)
+                : ci.repository,
+              ` · ${ci.branch}${boundAccount ? ` · 账号 ${boundAccount}` : ''}`,
+            );
+          })(),
         ) : null,
       ),
       ci ? el('div', { class: 'ops-actions' },
@@ -2031,7 +2239,11 @@ export function renderOpsView(root, ctx) {
 
   const jobs = Array.isArray(state.jobs) ? [...state.jobs] : [];
   jobs.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
-  const recentOpsJobs = jobs.filter((j) => ['run', 'schedule', 'github_ci'].includes(j.kind)).slice(0, 6);
+  const allOpsJobs = jobs.filter((j) => ['run', 'schedule', 'github_ci'].includes(j.kind));
+  const OPS_JOBS_PREVIEW = 6;
+  const hasMoreOpsJobs = allOpsJobs.length > OPS_JOBS_PREVIEW;
+  const opsJobsExpanded = hasMoreOpsJobs && Boolean(state.opsJobsExpanded);
+  const recentOpsJobs = opsJobsExpanded ? allOpsJobs.slice(0, 30) : allOpsJobs.slice(0, OPS_JOBS_PREVIEW);
 
   const planPanel = el('section', { class: 'panel ops-plan' },
     renderSubscriptionPlan(ctx),
@@ -2041,8 +2253,21 @@ export function renderOpsView(root, ctx) {
   // Section 3: Recent jobs + Run history merged with per_source recall
   const jobsPanel = recentOpsJobs.length > 0 ? el('section', { class: 'panel', style: { marginTop: '16px' } },
     el('div', { class: 'panel-head' },
-      el('h2', { class: 'panel-title' }, '最近运行任务'),
-      el('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => actions.navigate('downloads') }, '查看全部任务'),
+      el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+        el('h2', { class: 'panel-title' }, '最近运行任务'),
+        allOpsJobs.length > 0 ? el('span', { class: 'meta-muted num' }, `共 ${allOpsJobs.length} 条`) : null,
+      ),
+      el('div', { class: 'paper-actions-group' },
+        hasMoreOpsJobs ? el('button', {
+          type: 'button',
+          class: 'btn btn-ghost btn-xs',
+          onclick: () => {
+            state.opsJobsExpanded = !state.opsJobsExpanded;
+            actions.rerender();
+          },
+        }, opsJobsExpanded ? `收起（保留前 ${OPS_JOBS_PREVIEW} 条） ▴` : `展开更多（共 ${allOpsJobs.length} 条） ▾`) : null,
+        el('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => actions.navigate('downloads') }, '查看全部任务'),
+      ),
     ),
     recentOpsJobs.map((j) => {
       const st = jobStatusInfo(j.status);
@@ -2073,9 +2298,23 @@ export function renderOpsView(root, ctx) {
     }),
   ) : null;
 
+  const RUNS_PREVIEW_LIMIT = 30;
+  const RUNS_STEP = 50;
+  const RUNS_DIRECT_EXPAND_MAX = 80;
+  const hasMoreRuns = runs.length > RUNS_PREVIEW_LIMIT;
+  const directExpandMode = runs.length <= RUNS_DIRECT_EXPAND_MAX;
+  const runsLimit = directExpandMode
+    ? (state.runsExpanded ? runs.length : RUNS_PREVIEW_LIMIT)
+    : (state.runsExpanded
+        ? Math.max(RUNS_PREVIEW_LIMIT, Number(state.runsLimit) || (RUNS_PREVIEW_LIMIT + RUNS_STEP))
+        : RUNS_PREVIEW_LIMIT);
+  const runsExpanded = hasMoreRuns && Boolean(state.runsExpanded);
+  const visibleRuns = runs.slice(0, runsLimit);
+  const remainingRuns = runs.length - visibleRuns.length;
+
   const sourceKeys = [];
   const seenSrc = new Set();
-  for (const r of runs.slice(0, 30)) {
+  for (const r of visibleRuns) {
     const ps = r?.stats?.per_source;
     if (ps && typeof ps === 'object') {
       for (const k of Object.keys(ps)) {
@@ -2089,8 +2328,9 @@ export function renderOpsView(root, ctx) {
 
   const runsPanel = el('section', { class: 'panel', style: { marginTop: '16px' } },
     el('div', { class: 'panel-head' },
-      el('div', null,
+      el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
         el('h2', { class: 'panel-title' }, '历史运行与各源召回统计'),
+        runs.length > 0 ? el('span', { class: 'meta-muted num' }, `共 ${runs.length} 条`) : null,
       ),
       el('button', {
         type: 'button',
@@ -2105,38 +2345,79 @@ export function renderOpsView(root, ctx) {
           el('h3', null, '暂无运行历史'),
           el('p', null, '点击「立即运行」或「试运行」，或从 GitHub 拉取运行记录。'),
         )
-      : el('div', { class: 'table-wrap' },
-          el('table', { class: 'data-table' },
-            el('thead', null,
-              el('tr', null,
-                el('th', null, '运行时间'),
-                el('th', null, '模式'),
-                el('th', null, '候选'),
-                el('th', null, '预筛'),
-                el('th', null, '入选'),
-                el('th', null, '评分器'),
-                ...sourceKeys.map((sk) => el('th', null, sk)),
+      : el('div', null,
+          el('div', { class: 'table-wrap' },
+            el('table', { class: 'data-table' },
+              el('thead', null,
+                el('tr', null,
+                  el('th', null, '运行时间'),
+                  el('th', null, '模式'),
+                  el('th', null, '候选'),
+                  el('th', null, '预筛'),
+                  el('th', null, '入选'),
+                  el('th', null, '评分器'),
+                  ...sourceKeys.map((sk) => el('th', null, sk)),
+                ),
+              ),
+              el('tbody', { id: 'ops-runs-tbody' },
+                visibleRuns.map((r) => {
+                  const st = r.stats || {};
+                  const ps = st.per_source || {};
+                  return el('tr', null,
+                    el('td', { class: 'num', style: { whiteSpace: 'nowrap' } }, formatTime(r.at)),
+                    el('td', null, el('span', { class: 'badge' }, r.mode || '—')),
+                    el('td', { class: 'num' }, String(st.candidates ?? '—')),
+                    el('td', { class: 'num' }, String(st.prefiltered ?? '—')),
+                    el('td', { class: 'num', style: { fontWeight: '600' } }, String(st.selected ?? '—')),
+                    el('td', { class: 'mono' }, String(st.scorer || '—')),
+                    ...sourceKeys.map((sk) => {
+                      const val = ps[sk];
+                      return el('td', { class: 'num' }, val === undefined || val === null ? '—' : String(val));
+                    }),
+                  );
+                }),
               ),
             ),
-            el('tbody', null,
-              runs.slice(0, 30).map((r) => {
-                const st = r.stats || {};
-                const ps = st.per_source || {};
-                return el('tr', null,
-                  el('td', { class: 'num', style: { whiteSpace: 'nowrap' } }, formatTime(r.at)),
-                  el('td', null, el('span', { class: 'badge' }, r.mode || '—')),
-                  el('td', { class: 'num' }, String(st.candidates ?? '—')),
-                  el('td', { class: 'num' }, String(st.prefiltered ?? '—')),
-                  el('td', { class: 'num', style: { fontWeight: '600' } }, String(st.selected ?? '—')),
-                  el('td', { class: 'mono' }, String(st.scorer || '—')),
-                  ...sourceKeys.map((sk) => {
-                    const val = ps[sk];
-                    return el('td', { class: 'num' }, val === undefined || val === null ? '—' : String(val));
-                  }),
-                );
-              }),
-            ),
           ),
+          hasMoreRuns ? el('div', { class: 'citation-toggle-row' },
+            el('div', { class: 'paper-actions-group' },
+              !directExpandMode && runsExpanded && remainingRuns > 0 ? el('button', {
+                type: 'button',
+                class: 'btn btn-secondary btn-xs citation-toggle-btn',
+                onclick: () => {
+                  state.runsLimit = runsLimit + RUNS_STEP;
+                  actions.rerender();
+                },
+              }, `继续加载（还有 ${remainingRuns} 条）`) : null,
+              !directExpandMode && runsExpanded && remainingRuns > RUNS_STEP && runs.length <= 500 ? el('button', {
+                type: 'button',
+                class: 'btn btn-ghost btn-xs citation-toggle-btn',
+                onclick: () => {
+                  state.runsLimit = runs.length;
+                  actions.rerender();
+                },
+              }, '显示全部') : null,
+              el('button', {
+                type: 'button',
+                id: 'ops-runs-toggle',
+                class: 'btn btn-secondary btn-xs citation-toggle-btn',
+                'aria-expanded': String(runsExpanded),
+                'aria-controls': 'ops-runs-tbody',
+                onclick: () => {
+                  if (runsExpanded) {
+                    state.runsExpanded = false;
+                    state.runsLimit = RUNS_PREVIEW_LIMIT;
+                  } else {
+                    state.runsExpanded = true;
+                    state.runsLimit = directExpandMode ? runs.length : (RUNS_PREVIEW_LIMIT + RUNS_STEP);
+                  }
+                  actions.rerender();
+                },
+              }, runsExpanded
+                ? `收起运行记录（保留最近 ${RUNS_PREVIEW_LIMIT} 条） ▴`
+                : `展开其余 ${runs.length - RUNS_PREVIEW_LIMIT} 条运行记录（共 ${runs.length} 条） ▾`),
+            ),
+          ) : null,
         ),
   );
 
@@ -2312,7 +2593,10 @@ export function renderSettingsView(root, ctx) {
           if (id === 'workspaces') {
             ensureWorkspaces(ctx);
           }
-          if (id === 'updates') actions.checkForUpdate();
+          if (id === 'updates') {
+            actions.checkForUpdate();
+            actions.loadChangelog?.();
+          }
           actions.rerender();
         },
       }, icon(ico, 14, 'subtab-icon'), el('span', null, label))),
@@ -2330,6 +2614,17 @@ export function renderSettingsView(root, ctx) {
   setChildren(root, toolbar, body);
 }
 
+function renderChangelogItems(items) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  return el('ul', { class: 'changelog-list' },
+    items.map((item) => el('li', null,
+      item.title ? el('strong', null, item.title) : null,
+      item.title && item.text ? '：' : null,
+      item.text ? el('span', null, item.text) : null,
+    )),
+  );
+}
+
 function renderUpdatesTab(ctx) {
   const { state, actions } = ctx;
   const { version, commit } = state.overview || {};
@@ -2339,24 +2634,56 @@ function renderUpdatesTab(ctx) {
   const applying = state.loading.applyUpdate || Boolean(activeUpdate);
   const nextSteps = actions.pendingCodeUpdate();
   const latest = result?.latest;
+  const latestNotes = result?.latest_notes;
+  const channelLabel = state.updateChannel === 'beta' ? 'Beta 版' : '稳定版';
+  const repoLink = parseGitRepoLink(result?.remote_url);
+  const releaseUrl = repoLink?.isGitHub
+    ? (latest?.tag ? `${repoLink.url}/releases/tag/${encodeURIComponent(latest.tag)}` : `${repoLink.url}/releases`)
+    : null;
 
-  let status = result?.reason || '当前频道暂无发布版本。';
-  if (applying) status = activeUpdate?.log?.at(-1) || '正在更新本机代码…';
-  else if (nextSteps?.restart_required) status = '新版代码已写入本机。';
-  else if (checking || !state.updateCheckedAt) status = '正在检查发布版本…';
-  else if (state.updateCheckError) status = `检查更新失败：${state.updateCheckError}`;
-  else if (result?.available && latest) status = `可更新到 ${latest.tag}`;
-  else if (latest) status = '当前已是此频道的最新版本。';
+  let badgeText = '待检查';
+  let badgeCls = 'badge';
+  let status = '点击右上角「检查更新」查看可用版本。';
 
-  return el('section', { class: 'panel' },
+  if (applying) {
+    badgeText = '更新中';
+    badgeCls = 'badge badge-accent';
+    status = activeUpdate?.log?.at(-1) || '正在更新本机程序…';
+  } else if (nextSteps?.restart_required) {
+    badgeText = '待重启生效';
+    badgeCls = 'badge badge-warn';
+    status = '新版代码已写入本机，重启本机控制台后即可生效。';
+  } else if (checking || !state.updateCheckedAt) {
+    badgeText = '检查中';
+    badgeCls = 'badge';
+    status = '正在检查可用版本…';
+  } else if (state.updateCheckError) {
+    badgeText = '检查失败';
+    badgeCls = 'badge badge-err';
+    status = `检查更新失败：${state.updateCheckError}`;
+  } else if (result?.available && latest) {
+    badgeText = `新版本 ${latest.tag}`;
+    badgeCls = 'badge badge-accent';
+    status = `发现可用更新 ${latest.tag}，点击右上角「一键更新」即可升级。`;
+  } else if (result?.can_apply === false && result?.reason) {
+    badgeText = '需手动更新';
+    badgeCls = 'badge badge-warn';
+    status = result.reason;
+  } else if (result) {
+    badgeText = '已是最新';
+    badgeCls = 'badge badge-ok';
+    status = `当前已是最新${channelLabel}。`;
+  }
+
+  const hasRemoteNotes = Boolean(
+    result?.available && latest && latestNotes && ((latestNotes.items && latestNotes.items.length > 0) || latestNotes.summary),
+  );
+
+  const updatesPanel = el('section', { class: 'panel' },
     el('div', { class: 'panel-head' },
       el('div', null,
         titleWithIcon('download', '版本与更新'),
-        el('p', { class: 'panel-desc' },
-          version ? `当前版本 v${version}` : state.overview ? '当前服务尚未提供版本信息' : '正在读取当前版本…',
-          commit ? el('span', { class: 'mono' }, ` · ${commit}`) : null,
-          result?.remote ? el('span', { class: 'mono' }, ` · 更新源 ${result.remote}${result.remote_url ? ` (${result.remote_url})` : ''}`) : null,
-        ),
+        el('p', { class: 'panel-desc' }, '检查并升级本机控制台程序，不会覆盖独立工作空间中的个人配置与历史数据。'),
       ),
       el('div', { class: 'view-actions' },
         el('button', {
@@ -2375,24 +2702,50 @@ function renderUpdatesTab(ctx) {
           : null,
       ),
     ),
-    el('div', { class: 'field update-channel-field' },
-      el('label', { class: 'field-label', for: 'update-channel' }, '更新频道'),
-      el('select', {
-        id: 'update-channel',
-        class: 'select',
-        disabled: applying,
-        'aria-describedby': 'update-channel-hint',
-        value: state.updateChannel,
-        onchange: (e) => actions.setUpdateChannel(e.target.value),
-      },
-        el('option', { value: 'stable' }, '稳定版'),
-        el('option', { value: 'beta' }, 'Beta 版'),
+
+    el('div', { class: 'update-summary-card' },
+      el('div', { class: 'update-summary-head' },
+        el('div', { class: 'update-version-group' },
+          el('span', {
+            class: 'update-version-num num',
+            title: commit ? `内部构建标识：${commit}` : undefined,
+          }, version ? `v${version}` : state.overview ? '未知版本' : '读取中…'),
+          el('span', { class: badgeCls }, badgeText),
+        ),
+        releaseUrl ? el('a', {
+          href: releaseUrl,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          class: 'btn btn-ghost btn-xs',
+        }, latest?.tag ? `查看 ${latest.tag} 说明 ↗` : '发布记录 ↗') : null,
       ),
-      el('span', { class: 'field-hint', id: 'update-channel-hint' }, 'Beta 频道也会检查测试版本。配置了 upstream 远端时会优先从上游检查更新；将个人数据放在独立工作空间可避免分支分叉。'),
+      el('p', { class: `update-status ${state.updateCheckError ? 'cloud-error' : 'meta-muted'}`, role: 'status' }, status),
+      hasRemoteNotes ? el('div', { class: 'update-release-notes' },
+        el('div', { class: 'changelog-entry-head' },
+          el('strong', null, `${latestNotes.name || latest.tag} 更新内容`),
+          latestNotes.published_at ? el('span', { class: 'meta-muted num' }, latestNotes.published_at) : null,
+        ),
+        latestNotes.items?.length
+          ? renderChangelogItems(latestNotes.items)
+          : el('p', { class: 'meta-muted', style: { margin: '4px 0 0', whiteSpace: 'pre-line' } }, latestNotes.summary),
+      ) : null,
+      (repoLink || result?.remote_url) ? el('div', { class: 'update-meta-row meta-muted' },
+        el('span', null, '更新源：'),
+        repoLink
+          ? el('a', {
+              href: repoLink.url,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              class: 'update-repo-link',
+            }, `${repoLink.label} ↗`)
+          : el('span', { class: 'mono', style: { overflowWrap: 'anywhere' } }, String(result.remote_url).replace(/\.git\/?$/i, '')),
+        result?.remote === 'upstream' ? el('span', { class: 'badge' }, '上游仓库') : null,
+      ) : null,
     ),
-    el('p', { class: `update-status ${state.updateCheckError ? 'cloud-error' : 'meta-muted'}`, role: 'status' }, status),
-    state.updateApplyError ? el('p', { class: 'update-status cloud-error', role: 'alert' }, state.updateApplyError) : null,
-    nextSteps?.requirements_changed || nextSteps?.restart_required ? el('div', { class: 'banner banner-warn' },
+
+    state.updateApplyError ? el('p', { class: 'update-status cloud-error', style: { marginTop: '10px' }, role: 'alert' }, state.updateApplyError) : null,
+
+    nextSteps?.requirements_changed || nextSteps?.restart_required ? el('div', { class: 'banner banner-warn', style: { marginTop: '12px' } },
       el('div', null,
         nextSteps.dependencies_installed === false
           ? el('div', null, `依赖安装失败：${nextSteps.dependency_error}`)
@@ -2413,7 +2766,93 @@ function renderUpdatesTab(ctx) {
         onclick: () => actions.retryUpdateDependencies(),
       }, '重试安装依赖') : null,
     ) : null,
+
+    el('div', { class: 'update-setting-row' },
+      el('div', { class: 'update-setting-info' },
+        el('label', { class: 'field-label', for: 'update-channel' }, '更新频道'),
+        el('p', { class: 'field-hint', id: 'update-channel-hint' },
+          '稳定版仅接收正式发布；Beta 版会同时检测测试版本。若配置了上游仓库，将优先从上游检查更新。'),
+      ),
+      el('div', { class: 'update-setting-control' },
+        el('select', {
+          id: 'update-channel',
+          class: 'select select-sm',
+          disabled: applying,
+          'aria-describedby': 'update-channel-hint',
+          value: state.updateChannel,
+          onchange: (e) => actions.setUpdateChannel(e.target.value),
+        },
+          el('option', { value: 'stable' }, '稳定版'),
+          el('option', { value: 'beta' }, 'Beta 版'),
+        ),
+      ),
+    ),
   );
+
+  // Local changelog panel
+  const changelogEntries = Array.isArray(state.changelog)
+    ? state.changelog
+    : (Array.isArray(result?.changelog) ? result.changelog : null);
+  const CHANGELOG_PREVIEW_LIMIT = 3;
+  const hasMoreChangelog = Array.isArray(changelogEntries) && changelogEntries.length > CHANGELOG_PREVIEW_LIMIT;
+  const changelogExpanded = hasMoreChangelog && Boolean(state.changelogExpanded);
+  const visibleEntries = Array.isArray(changelogEntries)
+    ? (changelogExpanded ? changelogEntries : changelogEntries.slice(0, CHANGELOG_PREVIEW_LIMIT))
+    : [];
+  const currentNorm = version ? String(version).replace(/^v/i, '') : '';
+
+  const changelogPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
+    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
+      el('div', null,
+        titleWithIcon('fileText', '更新日志'),
+        el('p', { class: 'panel-desc' }, '展示本机已安装版本及历史发布的主要功能与变更说明。'),
+      ),
+      repoLink?.isGitHub ? el('a', {
+        href: `${repoLink.url}/releases`,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        class: 'btn btn-ghost btn-xs',
+      }, 'GitHub 全部发布 ↗') : null,
+    ),
+    changelogEntries === null
+      ? el('p', { class: 'meta-muted', style: { margin: '0' } }, state.loading.changelog ? '正在读取更新日志…' : '暂无更新日志。')
+      : changelogEntries.length === 0
+        ? el('p', { class: 'meta-muted', style: { margin: '0' } }, '暂未读取到本地更新日志（重启本机控制台后将自动加载）。')
+        : el('div', { id: 'update-changelog-list', class: 'changelog-entries' },
+            visibleEntries.map((entry) => {
+              const entryNorm = String(entry.version || '').replace(/^v/i, '');
+              const isCurrent = Boolean(currentNorm && !entry.is_unreleased && entryNorm === currentNorm);
+              return el('article', { class: 'changelog-entry' },
+                el('div', { class: 'changelog-entry-head' },
+                  el('div', { class: 'update-version-group' },
+                    el('strong', { class: 'changelog-entry-ver num' }, entry.version),
+                    isCurrent ? el('span', { class: 'badge badge-ok' }, '当前版本') : null,
+                    entry.is_unreleased ? el('span', { class: 'badge' }, '未发布') : null,
+                  ),
+                  entry.date ? el('span', { class: 'meta-muted num' }, entry.date) : null,
+                ),
+                renderChangelogItems(entry.items),
+              );
+            }),
+          ),
+    hasMoreChangelog ? el('div', { class: 'citation-toggle-row' },
+      el('button', {
+        type: 'button',
+        id: 'update-changelog-toggle',
+        class: 'btn btn-secondary btn-xs citation-toggle-btn',
+        'aria-expanded': String(changelogExpanded),
+        'aria-controls': 'update-changelog-list',
+        onclick: () => {
+          state.changelogExpanded = !state.changelogExpanded;
+          actions.rerender();
+        },
+      }, changelogExpanded
+        ? `收起更早版本（保留最近 ${CHANGELOG_PREVIEW_LIMIT} 个） ▴`
+        : `展开更早版本（共 ${changelogEntries.length} 个版本） ▾`),
+    ) : null,
+  );
+
+  return el('div', null, updatesPanel, changelogPanel);
 }
 
 // ---------- Settings Subtab 1: 密钥与通知 ----------
@@ -2813,7 +3252,16 @@ function renderSecretsEditor(ctx) {
         titleWithIcon('cloud', '保存与同步'),
         el('p', { class: 'panel-desc' },
           data.github_repository
-            ? `已关联仓库 ${data.github_repository}（云端已有 ${data.github_secrets ? data.github_secrets.length : 0} 项 Secrets）`
+            ? (() => {
+                const repoLink = parseGitRepoLink(data.github_repository, { assumeGitHub: true });
+                return [
+                  '已关联仓库 ',
+                  repoLink
+                    ? el('a', { href: repoLink.url, target: '_blank', rel: 'noopener noreferrer' }, repoLink.label)
+                    : data.github_repository,
+                  `（云端已有 ${data.github_secrets ? data.github_secrets.length : 0} 项 Secrets）`,
+                ];
+              })()
             : '先保存到本机 .env；如需 GitHub Actions 云端定时运行，可同步到 GitHub Secrets。'),
       ),
       el('div', { class: 'view-actions' },
@@ -3334,6 +3782,7 @@ function renderGitHubSettingsTab(ctx) {
           ),
   );
 
+  const repoPanelLink = parseGitRepoLink(ov.remote_url);
   // 2. 本地仓库同步与代理
   const repoPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
     el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
@@ -3344,8 +3793,14 @@ function renderGitHubSettingsTab(ctx) {
       el('span', { class: `badge ${ov.dirty ? 'badge-warn' : 'badge-ok'}` },
         ov.dirty ? '工作区有未提交改动' : '工作区干净'),
     ),
-    el('div', { class: 'ops-repo-meta', style: { marginBottom: '12px' } },
+    el('div', { class: 'ops-repo-meta', style: { marginBottom: '12px', display: 'flex', flexWrap: 'wrap', gap: '8px 14px', alignItems: 'center' } },
       el('span', { class: 'mono' }, `${ov.branch || '未连接 Git'}${ov.sync_branch ? ` → ${ov.sync_branch}` : ''}`),
+      repoPanelLink ? el('a', {
+        href: repoPanelLink.url,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        class: 'update-repo-link',
+      }, `${repoPanelLink.label} ↗`) : null,
     ),
     el('div', { class: 'paper-actions-group', style: { marginBottom: '12px' } },
       el('button', {
@@ -3423,6 +3878,17 @@ async function reloadAllAfterWorkspaceSwitch(ctx) {
   state.zoteroDraft = null;
   state.zoteroDirty = false;
   state.watchlist = null;
+  state.watchExpandedCitations = new Set();
+  state.expandedZoteroSeeds = new Set();
+  state.expandedProfileLists = new Set();
+  state.profileFeedbackLimits = {};
+  state.profileDirFilter = '';
+  state.profileQueryFilter = '';
+  state.opsJobsExpanded = false;
+  state.runsExpanded = false;
+  state.runsLimit = 30;
+  state.evalFailedExpanded = false;
+  state.wsFilter = '';
   state.config = null;
   state.configBase = null;
   state.configDraft = null;
@@ -3476,13 +3942,36 @@ function renderWorkspacesTab(ctx) {
     initialize: false,
   });
 
+  const wsQuery = (state.wsFilter || '').trim().toLowerCase();
+  const visibleWorkspaces = wsQuery
+    ? list.filter((w) => [w.name, w.id, w.config_path, w.description, w.remote_url].filter(Boolean).join(' ').toLowerCase().includes(wsQuery))
+    : list;
+
   const listPanel = el('section', { class: 'panel' },
     el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
       el('div', null,
         titleWithIcon('workspace', '已注册工作空间'),
         el('p', { class: 'panel-desc' }, '每个工作空间对应一套独立的 config.yaml 与数据目录；「移出列表」不会删除硬盘上的文件。'),
       ),
-      el('span', { class: 'meta-muted num' }, `${list.length} 个`),
+      el('div', { class: 'paper-actions-group' },
+        list.length > 6 ? el('input', {
+          type: 'search',
+          class: 'input input-sm',
+          style: { width: '210px' },
+          placeholder: '筛选工作空间或仓库…',
+          value: state.wsFilter || '',
+          oninput: (e) => {
+            if (e.isComposing) return;
+            state.wsFilter = e.target.value;
+            actions.rerender();
+          },
+          oncompositionend: (e) => {
+            state.wsFilter = e.target.value;
+            actions.rerender();
+          },
+        }) : null,
+        el('span', { class: 'meta-muted num' }, wsQuery ? `${visibleWorkspaces.length} / ${list.length} 个` : `${list.length} 个`),
+      ),
     ),
     !wsData
       ? (state.errors.workspaces
@@ -3491,16 +3980,23 @@ function renderWorkspacesTab(ctx) {
               el('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => ensureWorkspaces(ctx, true) }, '重试'),
             )
           : el('p', { class: 'meta-muted' }, '正在读取工作空间列表…'))
-      : list.length === 0
-        ? el('p', { class: 'meta-muted' }, '暂无已注册工作空间。')
-        : el('div', null, list.map((w) => el('div', { class: 'job-row' },
+      : visibleWorkspaces.length === 0
+        ? el('p', { class: 'meta-muted' }, list.length ? '没有匹配的工作空间。' : '暂无已注册工作空间。')
+        : el('div', null, visibleWorkspaces.map((w) => {
+            const wsRepoLink = parseGitRepoLink(w.remote_url);
+            return el('div', { class: 'job-row' },
             el('div', { class: 'job-head' },
               el('div', { style: { minWidth: '0', flex: '1 1 380px' } },
                 el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
                   el('strong', null, w.name || w.id),
                   el('span', { class: 'badge badge-accent' }, MODE_LABELS[w.mode] || w.mode || 'Local'),
                   w.is_active ? el('span', { class: 'badge badge-ok' }, '当前使用') : null,
-                  w.has_git ? el('span', { class: 'badge' }, 'Git 仓库') : null,
+                  wsRepoLink ? el('a', {
+                    href: wsRepoLink.url,
+                    target: '_blank',
+                    rel: 'noopener noreferrer',
+                    class: 'badge',
+                  }, `${wsRepoLink.label} ↗`) : (w.has_git ? el('span', { class: 'badge' }, 'Git 仓库') : null),
                   w.exists === false ? el('span', { class: 'badge badge-err' }, '配置文件缺失') : null,
                 ),
                 el('div', { class: 'mono meta-muted', style: { fontSize: '12px', marginTop: '4px', wordBreak: 'break-all' } },
@@ -3560,7 +4056,8 @@ function renderWorkspacesTab(ctx) {
                 }, '移出列表'),
               ),
             ),
-          ))),
+          );
+          })),
   );
 
   const addPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },

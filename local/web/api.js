@@ -68,6 +68,7 @@ const adhocUrl = (id) => `/api/search/adhoc/${encodeURIComponent(id)}`;
 export const api = {
   getOverview: () => requestJson('/api/overview'),
   checkUpdate: (channel) => requestJson(`/api/update?${new URLSearchParams({ channel })}`),
+  getChangelog: () => requestJson('/api/changelog'),
   applyUpdate: (channel, { tag, revision }) => sendJson('/api/update', 'POST', { channel, tag, revision }),
   retryUpdateDependencies: (revision) => sendJson('/api/update/dependencies', 'POST', { revision }),
   getPapers(params = {}) {
@@ -330,6 +331,7 @@ const ICON_PATHS = {
   code: 'm16 18 6-6-6-6 M8 6l-6 6 6 6',
   undo: 'M3 7v6h6 M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13',
   moon: 'M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z',
+  fileText: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8 M10 9H8',
 };
 
 export function icon(name, size = 15, cls = 'ui-icon') {
@@ -392,6 +394,80 @@ export function safeUrl(raw) {
     return null;
   }
   return null;
+}
+
+export function chunkArray(items, size = 500) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const step = Math.max(1, Number(size) || 500);
+  const out = [];
+  for (let i = 0; i < items.length; i += step) {
+    out.push(items.slice(i, i + step));
+  }
+  return out;
+}
+
+export function doiUrl(doi) {
+  const s = String(doi || '').trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '').replace(/^doi:/i, '');
+  return s ? `https://doi.org/${encodeURIComponent(s)}` : null;
+}
+
+export function arxivAbsUrl(arxivId) {
+  const s = String(arxivId || '').trim().replace(/^arxiv:/i, '');
+  return s ? `https://arxiv.org/abs/${encodeURIComponent(s)}` : null;
+}
+
+export function openalexUrl(openalexId) {
+  const s = String(openalexId || '').trim();
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return safeUrl(s);
+  const id = s.replace(/^openalex:/i, '');
+  return /^[WAICSVP]\d+$/i.test(id) ? `https://openalex.org/${encodeURIComponent(id.toUpperCase())}` : null;
+}
+
+export function parseAuthorLink(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  if (/^https?:\/\//i.test(text)) return safeUrl(text);
+  const oaMatch = /^(?:openalex:)?(A\d+)$/i.exec(text);
+  if (oaMatch) return `https://openalex.org/authors/${encodeURIComponent(oaMatch[1].toUpperCase())}`;
+  const orcidMatch = /^(?:orcid:)?(\d{4}-\d{4}-\d{4}-\d{3}[\dX])$/i.exec(text);
+  if (orcidMatch) return `https://orcid.org/${encodeURIComponent(orcidMatch[1].toUpperCase())}`;
+  const s2Match = /^s2:(\d+)$/i.exec(text);
+  if (s2Match) return `https://www.semanticscholar.org/author/${encodeURIComponent(s2Match[1])}`;
+  return null;
+}
+
+export function parseGitRepoLink(raw, { assumeGitHub = false } = {}) {
+  if (!raw || typeof raw !== 'string') return null;
+  const text = raw.trim();
+  if (!text) return null;
+
+  let href = null;
+  const scpMatch = /^git@([A-Za-z0-9.-]+):([^/\s][^\s]*?)(?:\.git)?\/?$/i.exec(text);
+  const sshMatch = /^ssh:\/\/(?:[^@\s]+@)?([A-Za-z0-9.-]+)(?::\d+)?\/([^\s]+?)(?:\.git)?\/?$/i.exec(text);
+  if (scpMatch) {
+    href = `https://${scpMatch[1]}/${scpMatch[2]}`;
+  } else if (sshMatch) {
+    href = `https://${sshMatch[1]}/${sshMatch[2]}`;
+  } else if (/^https?:\/\//i.test(text)) {
+    href = text.replace(/\.git\/?$/i, '').replace(/\/+$/, '');
+  } else if (assumeGitHub && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(text)) {
+    href = `https://github.com/${text}`;
+  }
+
+  const url = safeUrl(href);
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    const cleanPath = parsed.pathname.replace(/^\/+|\/+$/g, '');
+    if (!cleanPath) return null;
+    const host = parsed.hostname.toLowerCase();
+    const isGitHub = host === 'github.com' || host === 'www.github.com';
+    const label = isGitHub ? cleanPath : `${parsed.host}/${cleanPath}`;
+    return { url, label, isGitHub };
+  } catch {
+    return null;
+  }
 }
 
 export function deepClone(obj) {
@@ -613,36 +689,57 @@ export function extractSubScores(llm) {
     .map(([label, v]) => ({ label, value: Math.round(Number(v)) }));
 }
 
-export function renderCitationContext(raw) {
+export function renderCitationContext(raw, { maxPreview = 4 } = {}) {
   if (!raw) return null;
   const items = Array.isArray(raw) ? raw : [raw];
   const lines = [];
   for (const item of items) {
     if (!item) continue;
     if (typeof item === 'string') {
-      lines.push(el('div', null, item));
+      lines.push(el('div', { style: { marginTop: lines.length ? '5px' : '0' } }, item));
       continue;
     }
     if (typeof item === 'object') {
       const title = item.citing_title || item.seed_title || item.seed || item.title || item.source || '';
+      const url = safeUrl(item.url || item.link) || doiUrl(item.doi) || arxivAbsUrl(item.arxiv_id) || openalexUrl(item.openalex_id);
+      const dateStr = item.published ? String(item.published).slice(0, 10) : (item.year ? String(item.year) : '');
       const intent = Array.isArray(item.intents) ? item.intents.join(' / ') : (item.intent || '');
-      const ctx = Array.isArray(item.contexts) ? item.contexts[0] : (item.context || item.snippet || item.text || '');
+      const contexts = Array.isArray(item.contexts)
+        ? item.contexts.filter(Boolean)
+        : [item.context || item.snippet || item.text || ''].filter(Boolean);
       const influential = item.isInfluential || item.is_influential || item.influential;
       const parts = [];
       if (influential) parts.push(el('span', { class: 'badge badge-warn', style: { marginRight: '6px' } }, '关键引用'));
-      if (title) parts.push(el('strong', null, title));
+      if (title) {
+        parts.push(url
+          ? el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', style: { fontWeight: '550' } }, title)
+          : el('strong', null, title));
+      }
+      if (dateStr) parts.push(el('span', { class: 'meta-muted num', style: { marginLeft: '6px' } }, dateStr));
+      if (item.venue) parts.push(el('span', { class: 'meta-muted', style: { marginLeft: '6px' } }, item.venue));
       if (intent) parts.push(el('span', { class: 'meta-muted', style: { marginLeft: '6px' } }, `(${intent})`));
-      const row = el('div', { style: { marginTop: lines.length ? '5px' : '0' } },
-        parts.length ? el('div', null, parts) : null,
-        ctx ? el('div', { style: { marginTop: '2px' } }, ctx) : null,
+      const row = el('div', { style: { marginTop: lines.length ? '5px' : '0', paddingTop: lines.length ? '5px' : '0', borderTop: lines.length ? '1px solid var(--border)' : 'none' } },
+        parts.length ? el('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '2px' } }, parts) : null,
+        contexts.map((ctx) => el('div', { style: { marginTop: '2px', color: 'var(--ink-2)' } }, ctx)),
       );
-      if (parts.length || ctx) lines.push(row);
+      if (parts.length || contexts.length) lines.push(row);
     }
   }
   if (!lines.length) return null;
+  const limit = Math.max(1, Number(maxPreview) || 4);
+  if (lines.length <= limit) {
+    return el('div', { class: 'paper-citation-box' },
+      el('div', { class: 'citation-box-title' }, `引用关联 (${lines.length})`),
+      lines,
+    );
+  }
   return el('div', { class: 'paper-citation-box' },
-    el('div', { class: 'citation-box-title' }, '引用关联'),
-    lines,
+    el('div', { class: 'citation-box-title' }, `引用关联 (${lines.length})`),
+    lines.slice(0, limit),
+    el('details', { class: 'citation-more' },
+      el('summary', null, `展开其余 ${lines.length - limit} 条引用关联（共 ${lines.length} 条）`),
+      el('div', null, lines.slice(limit)),
+    ),
   );
 }
 

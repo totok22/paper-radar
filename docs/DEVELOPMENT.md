@@ -36,7 +36,7 @@
 │   ├── zotero_sync.py           # 本机 Zotero Local API / SQLite 只读快照读取与脱敏清单导出
 │   ├── fetch_pdf.py             # 本机 PDF 下载调度、文件校验与索引维护
 │   ├── download_providers.py    # 可插拔下载通道：open_access / direct_http / nature_downloader
-│   ├── adhoc_store.py           # 主动检索历史持久化（上限 50 条）与向长期方向/收件箱转换
+│   ├── adhoc_store.py           # 主动检索历史持久化（上限 200 条）与向长期方向/收件箱转换
 │   ├── bib_export.py            # Crossref 文献核验与 RIS / BibTeX / GB/T 7714 导出
 │   ├── eval_runner.py           # 离线规则自检（读取 data/eval_set.json）
 │   ├── github_ci.py             # GitHub Actions 控制、Secrets 同步与仓库级 gh 账号令牌读取
@@ -138,7 +138,7 @@ python -m paper_radar weekly --dry-run
 | `.cache/read.json` | 收件箱条目的本地已读 / 未读状态 |
 | `.cache/local_downloads.json` | 本地已下载 PDF 的文件索引与元数据 |
 | `.cache/jobs.json` | 控制台后台任务队列记录 |
-| `.cache/adhoc_searches/*.json` | 主动检索历史（最多保留最近 50 条） |
+| `.cache/adhoc_searches/*.json` | 主动检索历史（最多保留最近 200 条） |
 | `.cache/state.lock` / `.cache/console.lock` / `.cache/downloads.lock` | 并发写入互斥锁文件 |
 | `.cache/launchd/` / `.cache/systemd/` | 本机自启服务标准输出与错误日志 |
 | `~/.paper-radar/workspaces.json` | 全局多工作空间注册表（可通过环境变量 `PAPER_RADAR_WORKSPACES_FILE` 覆盖） |

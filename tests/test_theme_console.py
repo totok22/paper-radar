@@ -169,3 +169,679 @@ unsub();
 """
     res = subprocess.run([node, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_watchlist_citations_expand_and_collapse_with_node():
+    node = shutil.which("node")
+    if not node:
+        return
+    workspace_js_url = (WEB / "pages_workspace.js").resolve().as_uri()
+    script = f"""
+import assert from 'node:assert/strict';
+
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = tag;
+    this.children = [];
+    this.attrs = {{}};
+    this.listeners = {{}};
+    this.style = {{}};
+    this.dataset = {{}};
+    this.textContent = '';
+    this.focused = false;
+  }}
+  set id(v) {{ this.attrs.id = String(v); }}
+  get id() {{ return this.attrs.id || ''; }}
+  set className(v) {{ this.attrs.class = String(v); }}
+  get className() {{ return this.attrs.class || ''; }}
+  setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  getAttribute(k) {{ return this.attrs[k] ?? null; }}
+  addEventListener(ev, fn) {{ (this.listeners[ev] ||= []).push(fn); }}
+  appendChild(child) {{ this.children.push(child); return child; }}
+  replaceChildren(...nodes) {{ this.children = nodes; }}
+  focus() {{ this.focused = true; }}
+  click() {{ for (const fn of (this.listeners.click || [])) fn({{ target: this }}); }}
+}}
+
+function walk(node, out = []) {{
+  if (!node || typeof node !== 'object') return out;
+  out.push(node);
+  for (const child of (node.children || [])) walk(child, out);
+  return out;
+}}
+
+function textOf(node) {{
+  if (typeof node === 'string') return node;
+  if (!node || typeof node !== 'object') return '';
+  if (node.tagName === '#text') return node.textContent;
+  return (node.children || []).map(textOf).join('');
+}}
+
+const root = new FakeNode('DIV');
+globalThis.HTMLElement = FakeNode;
+globalThis.Node = FakeNode;
+globalThis.window = {{ location: {{ origin: 'http://127.0.0.1:8000' }} }};
+globalThis.document = {{
+  createElement: (tag) => new FakeNode(tag.toUpperCase()),
+  createTextNode: (t) => {{
+    const n = new FakeNode('#text');
+    n.textContent = String(t);
+    return n;
+  }},
+  getElementById: (id) => walk(root).find((n) => n.attrs && n.attrs.id === id) || null,
+}};
+
+const {{ renderWatchlistView }} = await import({json.dumps(workspace_js_url)});
+
+const citations = Array.from({{ length: 21 }}, (_, i) => ({{
+  key: `cite-${{i + 1}}`,
+  title: `Citing Paper ${{i + 1}}`,
+  url: `https://example.org/paper-${{i + 1}}`,
+  published: `2026-08-${{String(21 - i).padStart(2, '0')}}`,
+  contexts: i === 0 ? ['First context snippet'] : [],
+}}));
+
+const state = {{
+  loading: {{}},
+  errors: {{}},
+  watchlist: {{
+    papers: [{{ key: 'arxiv:2408.04821', arxiv_id: '2408.04821', title: 'VLM-MPC' }}],
+    authors: [],
+    versions: {{}},
+    citations: {{ 'arxiv:2408.04821': citations }},
+  }},
+  watchExpandedCitations: new Set(),
+}};
+
+const ctx = {{
+  state,
+  actions: {{
+    rerender: () => renderWatchlistView(root, ctx),
+    loadWatchlist: async () => {{}},
+    trackJobs: () => {{}},
+    toast: () => {{}},
+  }},
+}};
+
+renderWatchlistView(root, ctx);
+
+let list = globalThis.document.getElementById('watch-cites-list-0');
+assert.ok(list);
+assert.equal(list.children.length, 6);
+assert.match(textOf(list), /2026-08-21/);
+
+let toggleBtn = globalThis.document.getElementById('watch-cites-toggle-0');
+assert.ok(toggleBtn);
+assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
+assert.equal(toggleBtn.getAttribute('aria-controls'), 'watch-cites-list-0');
+assert.match(textOf(toggleBtn), /展开其余 15 条引用记录/);
+
+// Expand all 21 citations
+toggleBtn.click();
+list = globalThis.document.getElementById('watch-cites-list-0');
+assert.equal(list.children.length, 21);
+assert.match(textOf(list), /Citing Paper 21/);
+toggleBtn = globalThis.document.getElementById('watch-cites-toggle-0');
+assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true');
+assert.match(textOf(toggleBtn), /收起引用记录/);
+
+// Collapse via top button and restore focus to bottom toggle
+const topCollapseBtn = walk(root).find(
+  (n) => n.tagName === 'BUTTON' && n.getAttribute('aria-expanded') === 'true' && textOf(n).includes('收起 ▴'),
+);
+assert.ok(topCollapseBtn);
+topCollapseBtn.click();
+list = globalThis.document.getElementById('watch-cites-list-0');
+assert.equal(list.children.length, 6);
+toggleBtn = globalThis.document.getElementById('watch-cites-toggle-0');
+assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
+assert.equal(toggleBtn.focused, true);
+"""
+    res = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_updates_panel_repo_links_and_admin_expand_with_node():
+    node = shutil.which("node")
+    if not node:
+        return
+    api_js_url = (WEB / "api.js").resolve().as_uri()
+    admin_js_url = (WEB / "pages_admin.js").resolve().as_uri()
+    script = f"""
+import assert from 'node:assert/strict';
+
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = tag;
+    this.children = [];
+    this.attrs = {{}};
+    this.listeners = {{}};
+    this.style = {{}};
+    this.dataset = {{}};
+    this.textContent = '';
+  }}
+  set id(v) {{ this.attrs.id = String(v); }}
+  get id() {{ return this.attrs.id || ''; }}
+  set className(v) {{ this.attrs.class = String(v); }}
+  get className() {{ return this.attrs.class || ''; }}
+  set value(v) {{ this.attrs.value = String(v); }}
+  get value() {{ return this.attrs.value || ''; }}
+  setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  getAttribute(k) {{ return this.attrs[k] ?? null; }}
+  addEventListener(ev, fn) {{ (this.listeners[ev] ||= []).push(fn); }}
+  appendChild(child) {{ this.children.push(child); return child; }}
+  replaceChildren(...nodes) {{ this.children = nodes; }}
+  click() {{ for (const fn of (this.listeners.click || [])) fn({{ target: this }}); }}
+}}
+
+function walk(node, out = []) {{
+  if (!node || typeof node !== 'object') return out;
+  out.push(node);
+  for (const child of (node.children || [])) walk(child, out);
+  return out;
+}}
+
+function textOf(node) {{
+  if (typeof node === 'string') return node;
+  if (!node || typeof node !== 'object') return '';
+  if (node.tagName === '#text') return node.textContent;
+  return (node.children || []).map(textOf).join('');
+}}
+
+const root = new FakeNode('DIV');
+globalThis.HTMLElement = FakeNode;
+globalThis.Node = FakeNode;
+globalThis.window = {{ location: {{ origin: 'http://127.0.0.1:8000' }} }};
+globalThis.document = {{
+  createElement: (tag) => new FakeNode(tag.toUpperCase()),
+  createElementNS: (_ns, tag) => new FakeNode(tag.toUpperCase()),
+  createTextNode: (t) => {{
+    const n = new FakeNode('#text');
+    n.textContent = String(t);
+    return n;
+  }},
+  getElementById: (id) => walk(root).find((n) => n.attrs && n.attrs.id === id) || null,
+}};
+
+const {{ parseGitRepoLink }} = await import({json.dumps(api_js_url)});
+const {{ renderSettingsView, renderOpsView, renderConfigView }} = await import({json.dumps(admin_js_url)});
+
+// 1. parseGitRepoLink normalizes HTTPS, SSH, slugs and rejects local/unsafe paths
+assert.deepEqual(
+  parseGitRepoLink('https://github.com/totok22/paper-radar.git'),
+  {{ url: 'https://github.com/totok22/paper-radar', label: 'totok22/paper-radar', isGitHub: true }},
+);
+assert.deepEqual(
+  parseGitRepoLink('git@github.com:totok22/paper-radar.git'),
+  {{ url: 'https://github.com/totok22/paper-radar', label: 'totok22/paper-radar', isGitHub: true }},
+);
+assert.deepEqual(
+  parseGitRepoLink('totok22/paper-radar', {{ assumeGitHub: true }}),
+  {{ url: 'https://github.com/totok22/paper-radar', label: 'totok22/paper-radar', isGitHub: true }},
+);
+assert.equal(parseGitRepoLink('/tmp/origin.git'), null);
+assert.equal(parseGitRepoLink('javascript:alert(1)'), null);
+
+// 2. Updates tab hides raw commit hash in visible text, renders clickable repo + release links, friendly status
+const state = {{
+  settingsSubtab: 'updates',
+  configSubtab: 'profile',
+  overview: {{ version: '0.4.0', commit: '1b8ba85', local_schedule: {{ enabled: false }} }},
+  updateChannel: 'stable',
+  updateCheckedAt: Date.now(),
+  updateCheckError: '',
+  updateApplyError: '',
+  updateCheck: {{
+    channel: 'stable',
+    available: false,
+    latest: null,
+    can_apply: true,
+    remote: 'origin',
+    remote_url: 'https://github.com/totok22/paper-radar.git',
+    reason: '没有找到高于当前版本的发布标签',
+  }},
+  changelog: [
+    {{ version: 'v0.4.0', date: '2026-12-09', is_unreleased: false, items: [{{ title: '双仓分离', text: '支持独立数据仓库' }}] }},
+    {{ version: 'v0.3.0', date: '2026-12-08', is_unreleased: false, items: [{{ title: '界面主题', text: '支持深浅色切换' }}] }},
+    {{ version: 'v0.2.0', date: '2026-12-01', is_unreleased: false, items: [{{ title: '基础功能', text: '初始版本' }}] }},
+    {{ version: 'v0.1.0', date: '2026-11-20', is_unreleased: false, items: [{{ title: '原型', text: '内部试用' }}] }},
+  ],
+  changelogExpanded: false,
+  jobs: [],
+  loading: {{}},
+  errors: {{}},
+  preferences: {{ default_notify: 'auto' }},
+  githubAccounts: {{ accounts: [], bound: '' }},
+  githubLoadedOnce: true,
+  runsExpanded: false,
+  runs: Array.from({{ length: 35 }}, (_, i) => ({{
+    at: `2026-12-${{String(35 - i).padStart(2, '0')}}T08:00:00Z`,
+    mode: 'daily',
+    stats: {{ candidates: 100 + i, prefiltered: 20, selected: 5, scorer: 'llm', per_source: {{ arxiv: 50 }} }},
+  }})),
+  expandedProfileTopics: new Set(['t1']),
+  expandedZoteroSeeds: new Set(),
+  expandedJobLogs: new Set(),
+  configDraft: {{
+    topics: [{{ id: 't1', name: 'Vision', direction: 'CV', description: 'desc' }}],
+    ranking: {{}},
+    sources: {{}},
+  }},
+  interestsProfile: {{
+    topics: [{{
+      id: 't1',
+      name: 'Vision',
+      direction: 'CV',
+      description: 'desc',
+      manual_positive: [],
+      manual_negative: [],
+      zotero_positive_ids: Array.from({{ length: 16 }}, (_, i) => `ZPOS-${{i + 1}}`),
+      zotero_negative_ids: [],
+      feedbacks: [],
+    }}],
+  }},
+}};
+
+const ctx = {{
+  state,
+  actions: {{
+    rerender: () => {{}},
+    pendingCodeUpdate: () => null,
+    checkForUpdate: () => {{}},
+    setUpdateChannel: () => {{}},
+    applyUpdate: () => {{}},
+    loadRuns: () => {{}},
+    loadOverview: () => {{}},
+    loadGitHub: () => {{}},
+    loadJobs: () => {{}},
+    loadConfig: () => {{}},
+    navigate: () => {{}},
+    toast: () => {{}},
+  }},
+}};
+
+ctx.actions.rerender = () => renderSettingsView(root, ctx);
+renderSettingsView(root, ctx);
+const updatesText = textOf(root);
+assert.ok(!updatesText.includes('1b8ba85'), 'raw commit hash should not appear in visible text');
+assert.ok(!updatesText.includes('.git'), 'raw .git suffix should not appear in visible text');
+assert.ok(!updatesText.includes('发布标签'), 'developer tag jargon should be replaced with friendly copy');
+assert.match(updatesText, /当前已是最新稳定版/);
+assert.match(updatesText, /更新日志/);
+assert.match(updatesText, /双仓分离/);
+assert.ok(!updatesText.includes('v0.1.0'), '4th changelog entry should be collapsed initially');
+const links = walk(root).filter((n) => n.tagName === 'A');
+assert.ok(links.some((a) => a.attrs.href === 'https://github.com/totok22/paper-radar' && textOf(a).includes('totok22/paper-radar')));
+assert.ok(links.some((a) => a.attrs.href === 'https://github.com/totok22/paper-radar/releases'));
+
+const changelogToggle = globalThis.document.getElementById('update-changelog-toggle');
+assert.ok(changelogToggle);
+changelogToggle.click();
+assert.ok(textOf(root).includes('v0.1.0'), 'clicking toggle should reveal older changelog versions');
+
+// 2b. Remote release notes preview renders when an update is available
+state.updateCheck = {{
+  ...state.updateCheck,
+  available: true,
+  latest: {{ version: '0.5.0', tag: 'v0.5.0', revision: 'abc1234' }},
+  latest_notes: {{
+    tag: 'v0.5.0',
+    name: 'v0.5.0',
+    published_at: '2026-12-15',
+    items: [{{ title: '新功能', text: '支持自动摘要对比' }}],
+    summary: '',
+  }},
+}};
+renderSettingsView(root, ctx);
+assert.match(textOf(root), /v0\\.5\\.0 更新内容/);
+assert.match(textOf(root), /支持自动摘要对比/);
+
+// 3. Run history expands from 30 to 35 rows
+ctx.actions.rerender = () => renderOpsView(root, ctx);
+renderOpsView(root, ctx);
+let tbody = globalThis.document.getElementById('ops-runs-tbody');
+assert.equal(tbody.children.length, 30);
+let runsToggle = globalThis.document.getElementById('ops-runs-toggle');
+assert.ok(runsToggle);
+assert.match(textOf(runsToggle), /展开其余 5 条运行记录/);
+runsToggle.click();
+tbody = globalThis.document.getElementById('ops-runs-tbody');
+assert.equal(tbody.children.length, 35);
+runsToggle = globalThis.document.getElementById('ops-runs-toggle');
+assert.equal(runsToggle.getAttribute('aria-expanded'), 'true');
+runsToggle.click();
+assert.equal(globalThis.document.getElementById('ops-runs-tbody').children.length, 30);
+
+// 4. Zotero seeds (>12) expand to show all 16 items
+ctx.actions.rerender = () => renderConfigView(root, ctx);
+renderConfigView(root, ctx);
+assert.ok(!textOf(root).includes('ZPOS-16'));
+const seedToggle = globalThis.document.getElementById('zotero-seeds-toggle-t1-pos');
+assert.ok(seedToggle);
+assert.match(textOf(seedToggle), /展开全部 16 条/);
+seedToggle.click();
+assert.ok(textOf(root).includes('ZPOS-16'));
+assert.equal(globalThis.document.getElementById('zotero-seeds-toggle-t1-pos').getAttribute('aria-expanded'), 'true');
+"""
+    res = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_scale_pagination_links_and_expanded_details_with_node():
+    node = shutil.which("node")
+    if not node:
+        return
+    api_js_url = (WEB / "api.js").resolve().as_uri()
+    workspace_js_url = (WEB / "pages_workspace.js").resolve().as_uri()
+    admin_js_url = (WEB / "pages_admin.js").resolve().as_uri()
+    adhoc_js_url = (WEB / "pages_adhoc.js").resolve().as_uri()
+    script = rf"""
+import assert from 'node:assert/strict';
+
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = tag;
+    this.children = [];
+    this.attrs = {{}};
+    this.listeners = {{}};
+    this.style = {{}};
+    this.dataset = {{}};
+    this.textContent = '';
+  }}
+  set id(v) {{ this.attrs.id = String(v); }}
+  get id() {{ return this.attrs.id || ''; }}
+  set className(v) {{ this.attrs.class = String(v); }}
+  get className() {{ return this.attrs.class || ''; }}
+  set value(v) {{ this.attrs.value = String(v); }}
+  get value() {{ return this.attrs.value || ''; }}
+  setAttribute(k, v) {{ this.attrs[k] = String(v); }}
+  getAttribute(k) {{ return this.attrs[k] ?? null; }}
+  addEventListener(ev, fn) {{ (this.listeners[ev] ||= []).push(fn); }}
+  appendChild(child) {{ this.children.push(child); return child; }}
+  replaceChildren(...nodes) {{ this.children = nodes; }}
+  click() {{ for (const fn of (this.listeners.click || [])) fn({{ target: this, stopPropagation: () => {{}} }}); }}
+}}
+
+function walk(node, out = []) {{
+  if (!node || typeof node !== 'object') return out;
+  out.push(node);
+  for (const child of (node.children || [])) walk(child, out);
+  return out;
+}}
+
+function textOf(node) {{
+  if (typeof node === 'string') return node;
+  if (!node || typeof node !== 'object') return '';
+  if (node.tagName === '#text') return node.textContent;
+  return (node.children || []).map(textOf).join('');
+}}
+
+const root = new FakeNode('DIV');
+globalThis.HTMLElement = FakeNode;
+globalThis.Node = FakeNode;
+globalThis.window = {{ location: {{ origin: 'http://127.0.0.1:8000' }} }};
+globalThis.document = {{
+  createElement: (tag) => new FakeNode(tag.toUpperCase()),
+  createElementNS: (_ns, tag) => new FakeNode(tag.toUpperCase()),
+  createTextNode: (t) => {{
+    const n = new FakeNode('#text');
+    n.textContent = String(t);
+    return n;
+  }},
+  getElementById: (id) => walk(root).find((n) => n.attrs && n.attrs.id === id) || null,
+}};
+
+const {{ renderCitationContext, parseAuthorLink, openalexUrl, chunkArray }} = await import({json.dumps(api_js_url)});
+const {{ renderWatchlistView, renderDownloadsView, renderZoteroView }} = await import({json.dumps(workspace_js_url)});
+const {{ renderSettingsView, renderOpsView, renderConfigView }} = await import({json.dumps(admin_js_url)});
+const {{ renderAdhocView }} = await import({json.dumps(adhoc_js_url)});
+
+// 1. Shared URL & chunk helpers + enhanced renderCitationContext
+assert.equal(parseAuthorLink('A5023888391'), 'https://openalex.org/authors/A5023888391');
+assert.equal(parseAuthorLink('0000-0002-1234-567X'), 'https://orcid.org/0000-0002-1234-567X');
+assert.equal(parseAuthorLink('S2:12345'), 'https://www.semanticscholar.org/author/12345');
+assert.equal(openalexUrl('W440123'), 'https://openalex.org/W440123');
+assert.deepEqual(chunkArray([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+
+const citeBox = renderCitationContext(Array.from({{ length: 6 }}, (_, i) => ({{
+  citing_title: `Cite ${{i + 1}}`,
+  doi: `10.1000/test-${{i + 1}}`,
+  published: `2026-10-0${{i + 1}}`,
+  venue: 'T-RO',
+  contexts: [`First snippet ${{i + 1}}`, `Second snippet ${{i + 1}}`],
+}})));
+const citeText = textOf(citeBox);
+assert.match(citeText, /2026-10-01/);
+assert.match(citeText, /Second snippet 1/);
+assert.match(citeText, /展开其余 2 条引用关联（共 6 条）/);
+assert.ok(walk(citeBox).some((n) => n.tagName === 'A' && n.attrs.href === 'https://doi.org/10.1000%2Ftest-1'));
+
+// 2. Watchlist pagination (>20 papers, >24 authors), OpenAlex link & multi-context
+const wlState = {{
+  loading: {{}},
+  errors: {{}},
+  watchExpandedCitations: new Set(),
+  watchCitationLimits: {{}},
+  watchPapersLimit: 20,
+  watchAuthorsExpanded: false,
+  watchFilter: '',
+  watchlist: {{
+    papers: Array.from({{ length: 25 }}, (_, i) => ({{
+      key: `oa:W${{100 + i}}`,
+      openalex_id: `W${{100 + i}}`,
+      title: `Watched Paper ${{i + 1}}`,
+    }})),
+    authors: Array.from({{ length: 28 }}, (_, i) => `A${{5000 + i}}`),
+    versions: {{}},
+    citations: {{
+      'oa:W100': [{{ title: 'Citing 1', contexts: ['Ctx A', 'Ctx B'] }}],
+    }},
+  }},
+}};
+const wlCtx = {{
+  state: wlState,
+  actions: {{ rerender: () => renderWatchlistView(root, wlCtx), loadWatchlist: async () => {{}}, trackJobs: () => {{}}, toast: () => {{}} }},
+}};
+renderWatchlistView(root, wlCtx);
+assert.ok(!textOf(root).includes('Watched Paper 25'));
+assert.ok(!textOf(root).includes('A5027'));
+assert.match(textOf(root), /Ctx B/);
+assert.ok(walk(root).some((n) => n.tagName === 'A' && n.attrs.href === 'https://openalex.org/W100'));
+assert.ok(walk(root).some((n) => n.tagName === 'A' && n.attrs.href === 'https://openalex.org/authors/A5000'));
+const wlMorePapers = walk(root).find((n) => n.tagName === 'BUTTON' && textOf(n).includes('显示更多（还有 5 篇）'));
+assert.ok(wlMorePapers);
+wlMorePapers.click();
+assert.ok(textOf(root).includes('Watched Paper 25'));
+const wlMoreAuthors = walk(root).find((n) => n.tagName === 'BUTTON' && textOf(n).includes('展开其余 4 位学者'));
+assert.ok(wlMoreAuthors);
+wlMoreAuthors.click();
+assert.ok(textOf(root).includes('A5027'));
+
+// 3. Downloads job queue (>20) + hide raw hex IDs + expandable git_pull files + downloaded files (>30)
+const dlState = {{
+  loading: {{}},
+  errors: {{}},
+  downloadSubtab: 'queue',
+  downloadFilter: 'all',
+  jobsLimit: 20,
+  downloadedFilesLimit: 30,
+  expandedJobLogs: new Set(),
+  downloadStats: {{
+    total_bytes: 2048,
+    providers: [],
+    files: Array.from({{ length: 35 }}, (_, i) => ({{
+      key: `k-${{i + 1}}`,
+      title: `Downloaded PDF ${{i + 1}}`,
+      size_bytes: 1024,
+      paper: {{ doi: `10.1000/dl-${{i + 1}}` }},
+    }})),
+  }},
+  jobs: [
+    {{ id: 'deadbeef1234', kind: 'adhoc_search', status: 'succeeded', created_at: '2026-12-09T00:00:00Z', result: {{ search_id: 'cafebabe9999' }} }},
+    {{ id: 'feedface0001', kind: 'git_pull', status: 'succeeded', created_at: '2026-12-08T00:00:00Z', result: {{ updated: ['a.jsonl', 'b.jsonl', 'c.jsonl', 'd.jsonl'] }} }},
+    ...Array.from({{ length: 23 }}, (_, i) => ({{
+      id: `job-${{i + 3}}`,
+      kind: 'fetch',
+      status: 'succeeded',
+      created_at: `2026-11-${{String(25 - i).padStart(2, '0')}}T00:00:00Z`,
+      result: null,
+    }})),
+  ],
+}};
+const dlCtx = {{
+  state: dlState,
+  actions: {{ rerender: () => renderDownloadsView(root, dlCtx), loadJobs: async () => {{}}, loadDownloadStats: async () => {{}}, trackJobs: () => {{}}, navigate: () => {{}}, loadAdhocDetail: () => {{}}, toast: () => {{}} }},
+}};
+renderDownloadsView(root, dlCtx);
+const dlQueueText = textOf(root);
+assert.ok(!dlQueueText.includes('#deadbeef1234'));
+assert.ok(!dlQueueText.includes('#cafebabe9999'));
+assert.match(dlQueueText, /查看检索结果/);
+assert.match(dlQueueText, /查看全部 4 个已更新文件/);
+assert.match(dlQueueText, /已显示 20 \/ 25 条任务/);
+
+dlState.downloadSubtab = 'files';
+renderDownloadsView(root, dlCtx);
+assert.ok(!textOf(root).includes('Downloaded PDF 35'));
+assert.ok(walk(root).some((n) => n.tagName === 'A' && n.attrs.href === 'https://doi.org/10.1000%2Fdl-1'));
+const dlMoreFiles = walk(root).find((n) => n.tagName === 'BUTTON' && textOf(n).includes('显示更多（还有 5 个）'));
+assert.ok(dlMoreFiles);
+dlMoreFiles.click();
+assert.ok(textOf(root).includes('Downloaded PDF 35'));
+
+// 4. Zotero collections (>80) paginate
+const zotState = {{
+  loading: {{}},
+  errors: {{}},
+  zoteroCollapsed: new Set(),
+  zoteroRowsLimit: 80,
+  config: {{ topics: [] }},
+  zotero: {{
+    collections: Array.from({{ length: 95 }}, (_, i) => ({{ key: `C${{i}}`, name: `Folder ${{i}}`, path: `Folder ${{i}}`, count: 1 }})),
+    options: {{}},
+  }},
+}};
+const zotCtx = {{ state: zotState, actions: {{ rerender: () => renderZoteroView(root, zotCtx), updateNavBadges: () => {{}}, navigate: () => {{}}, toast: () => {{}} }} }};
+renderZoteroView(root, zotCtx);
+assert.ok(!textOf(root).includes('Folder 90'));
+assert.match(textOf(root), /已显示 80 \/ 95 个集合/);
+
+// 5. Profile manual seeds & feedbacks expand + Ops >80 runs stepped expand + GitHub/Workspaces links
+const adminState = {{
+  settingsSubtab: 'github',
+  configSubtab: 'profile',
+  overview: {{ version: '0.4.1', branch: 'main', sync_branch: 'origin/main', remote_url: 'https://github.com/totok22/paper-radar.git', local_schedule: {{ enabled: false }} }},
+  githubAccounts: {{ accounts: [], bound: '' }},
+  githubLoadedOnce: true,
+  workspaces: {{
+    workspaces: [
+      {{ id: 'w1', name: 'Main', mode: 'hybrid', config_path: '/tmp/a/config.yaml', has_git: true, remote_url: 'git@github.com:totok22/paper-radar-data.git', is_active: true, exists: true }},
+    ],
+  }},
+  jobs: Array.from({{ length: 8 }}, (_, i) => ({{ id: `j-${{i}}`, kind: 'run', status: 'succeeded', created_at: `2026-12-0${{8 - i}}T00:00:00Z` }})),
+  runsExpanded: false,
+  runsLimit: 30,
+  runs: Array.from({{ length: 95 }}, (_, i) => ({{ at: `2026-12-01T00:00:${{String(i).padStart(2, '0')}}Z`, mode: 'daily', stats: {{ candidates: 10, prefiltered: 5, selected: 2, scorer: 'llm' }} }})),
+  expandedProfileTopics: new Set(['t1']),
+  expandedZoteroSeeds: new Set(),
+  expandedProfileLists: new Set(),
+  profileFeedbackLimits: {{}},
+  expandedJobLogs: new Set(),
+  loading: {{}},
+  errors: {{}},
+  preferences: {{ default_notify: 'auto' }},
+  configDraft: {{ topics: [{{ id: 't1', name: 'Vision', direction: 'CV' }}], ranking: {{}}, sources: {{}} }},
+  interestsProfile: {{
+    topics: [{{
+      id: 't1',
+      name: 'Vision',
+      direction: 'CV',
+      query: 'q0',
+      extra_queries: ['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7'],
+      manual_positive: Array.from({{ length: 11 }}, (_, i) => `MPOS-${{i + 1}}`),
+      manual_negative: Array.from({{ length: 10 }}, (_, i) => `MNEG-${{i + 1}}`),
+      zotero_positive_ids: [],
+      zotero_negative_ids: [],
+      feedback_positive: Array.from({{ length: 11 }}, (_, i) => ({{ key: `fb-${{i + 1}}`, label: 1, title: `FB Paper ${{i + 1}}`, created_at: '2026-12-09' }})),
+      feedback_negative: [],
+    }}],
+  }},
+}};
+const adminCtx = {{
+  state: adminState,
+  actions: {{ rerender: () => {{}}, loadGitHub: () => {{}}, loadGitHubAccounts: () => {{}}, loadWorkspaces: () => {{}}, loadRuns: () => {{}}, loadOverview: () => {{}}, loadJobs: () => {{}}, loadConfig: () => {{}}, loadPreferences: () => {{}}, navigate: () => {{}}, toast: () => {{}} }},
+}};
+renderSettingsView(root, adminCtx);
+assert.ok(walk(root).some((n) => n.tagName === 'A' && n.attrs.href === 'https://github.com/totok22/paper-radar' && textOf(n).includes('totok22/paper-radar')));
+adminState.settingsSubtab = 'workspaces';
+renderSettingsView(root, adminCtx);
+assert.ok(walk(root).some((n) => n.tagName === 'A' && n.attrs.href === 'https://github.com/totok22/paper-radar-data' && textOf(n).includes('totok22/paper-radar-data')));
+
+adminCtx.actions.rerender = () => renderOpsView(root, adminCtx);
+renderOpsView(root, adminCtx);
+assert.equal(globalThis.document.getElementById('ops-runs-tbody').children.length, 30);
+globalThis.document.getElementById('ops-runs-toggle').click();
+assert.equal(globalThis.document.getElementById('ops-runs-tbody').children.length, 80);
+assert.match(textOf(root), /继续加载（还有 15 条）/);
+
+adminCtx.actions.rerender = () => renderConfigView(root, adminCtx);
+renderConfigView(root, adminCtx);
+const profBefore = textOf(root);
+assert.ok(!profBefore.includes('MPOS-11'));
+assert.ok(!profBefore.includes('MNEG-10'));
+assert.ok(!profBefore.includes('FB Paper 11'));
+assert.match(profBefore, /展开全部 11 条/);
+assert.match(profBefore, /展开其余 3 条/);
+
+// 6. Ad-hoc history rail (>12) and expanded full authors + rigor_hits
+const adhocState = {{
+  loading: {{}},
+  errors: {{}},
+  adhocForm: {{ goal: '', preset: 'survey', days: '365', sources: ['arxiv'], top_n: 20 }},
+  adhocList: Array.from({{ length: 16 }}, (_, i) => ({{ id: `s-${{i + 1}}`, title: `Search ${{i + 1}}`, created_at: '2026-12-09T00:00:00Z', paper_count: 1 }})),
+  adhocActiveId: 's-1',
+  adhocActive: {{
+    id: 's-1',
+    title: 'Search 1',
+    stats: {{ candidates: 1, selected: 1 }},
+    papers: [{{
+      key: 'arxiv:2408.04821',
+      title: 'Many Authors Paper',
+      authors: ['Author 1', 'Author 2', 'Author 3', 'Author 4', 'Author 5', 'Author 6'],
+      arxiv_id: '2408.04821',
+      openalex_id: 'W4400001',
+      payload: {{ signals: {{ rigor_hits: ['carla', 'nuplan', 'nuscenes', 'waymo'] }} }},
+    }}],
+  }},
+  adhocSelectedKeys: new Set(),
+  adhocExpandedAbstracts: new Set(['arxiv:2408.04821']),
+}};
+const adhocCtx = {{ state: adhocState, actions: {{ rerender: () => renderAdhocView(root, adhocCtx), loadAdhocDetail: () => {{}}, loadAdhocList: () => {{}}, toast: () => {{}} }} }};
+renderAdhocView(root, adhocCtx);
+const adhocText = textOf(root);
+assert.ok(!adhocText.includes('Search 16'));
+assert.match(adhocText, /展开其余 4 条（共 16 条）/);
+assert.match(adhocText, /基准 carla\/nuplan\/nuscenes \+1/);
+assert.match(adhocText, /Author 6/);
+assert.match(adhocText, /基准命中：carla \/ nuplan \/ nuscenes \/ waymo/);
+assert.ok(walk(root).some((n) => n.tagName === 'A' && n.attrs.href === 'https://openalex.org/W4400001'));
+"""
+    res = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr or res.stdout
+
+

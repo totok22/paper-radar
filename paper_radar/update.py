@@ -17,10 +17,12 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote
+
+import requests
 
 from . import __version__
-from .git_state import GitError, GitState, proxy_setting
+from .git_state import GitError, GitState, proxy_setting, sanitize_remote_url
 from .state import file_lock
 
 CHANNELS = ("stable", "beta")
@@ -164,16 +166,7 @@ def _remote(git):
 
 
 def _sanitize_remote_url(raw: str) -> str:
-    text = (raw or "").strip()
-    if not text:
-        return ""
-    if "://" in text:
-        parts = urlsplit(text)
-        host = parts.hostname or ""
-        if parts.port:
-            host = f"{host}:{parts.port}"
-        return urlunsplit((parts.scheme, host, parts.path, "", ""))
-    return text
+    return sanitize_remote_url(raw)
 
 
 def _tag_records(raw):
@@ -196,6 +189,138 @@ def _tag_records(raw):
     return records
 
 
+_HEADING_DATE = re.compile(r"^(?P<title>.+?)\s*[（(](?P<date>\d{4}-\d{2}-\d{2})[）)]\s*$")
+_MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_BOLD_BULLET = re.compile(r"^\*\*(?P<title>.+?)\*\*\s*(?:[。：:–—-]\s*)?(?P<text>.*)$")
+_GITHUB_HTTPS = re.compile(r"^https?://(?:www\.)?github\.com/(?P<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.IGNORECASE)
+_GITHUB_SSH = re.compile(r"^(?:git@github\.com:|ssh://(?:[^@\s]+@)?github\.com(?::\d+)?/)(?P<slug>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.IGNORECASE)
+
+
+def _clean_inline_markdown(text: str) -> str:
+    cleaned = _MD_LINK.sub(r"\1", text or "")
+    cleaned = cleaned.replace("`", "")
+    return cleaned.strip()
+
+
+def _parse_markdown_bullets(lines: list[str], *, max_items: int | None = 50) -> list[dict]:
+    items = []
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped.startswith(("- ", "* ")):
+            continue
+        body = stripped[2:].strip()
+        if not body:
+            continue
+        match = _BOLD_BULLET.match(body)
+        if match:
+            title = _clean_inline_markdown(match.group("title"))
+            text = _clean_inline_markdown(match.group("text"))
+        else:
+            title = ""
+            text = _clean_inline_markdown(body)
+        if title or text:
+            items.append({"title": title, "text": text})
+            if max_items is not None and len(items) >= max_items:
+                break
+    return items
+
+
+def read_changelog(root=None, *, limit: int | None = None) -> list[dict]:
+    """Parse user-facing release sections from the local ``CHANGELOG.md``."""
+    path = (Path(root) if root is not None else application_root()) / "CHANGELOG.md"
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+
+    sections: list[tuple[str, list[str]]] = []
+    current_heading = None
+    current_lines: list[str] = []
+    for line in raw.splitlines():
+        if line.startswith("## "):
+            if current_heading is not None:
+                sections.append((current_heading, current_lines))
+            current_heading = line[3:].strip()
+            current_lines = []
+        elif current_heading is not None:
+            current_lines.append(line)
+    if current_heading is not None:
+        sections.append((current_heading, current_lines))
+
+    entries = []
+    for heading, lines in sections:
+        items = _parse_markdown_bullets(lines)
+        if not items:
+            continue
+        match = _HEADING_DATE.match(heading)
+        version = match.group("title").strip() if match else heading.strip()
+        release_date = match.group("date") if match else ""
+        is_unreleased = version.lower() in {"未发布", "unreleased"}
+        entries.append({
+            "version": version,
+            "date": release_date,
+            "is_unreleased": is_unreleased,
+            "items": items,
+        })
+        if limit is not None and len(entries) >= limit:
+            break
+    return entries
+
+
+def _github_repo_slug(remote_url: str) -> str | None:
+    text = (remote_url or "").strip()
+    if not text:
+        return None
+    for pattern in (_GITHUB_HTTPS, _GITHUB_SSH):
+        match = pattern.match(text)
+        if match:
+            return match.group("slug")
+    return None
+
+
+def fetch_release_notes(remote_url: str, tag: str, *, proxy=None, timeout: int = 6) -> dict | None:
+    """Best-effort fetch of GitHub release notes for an available update tag."""
+    slug = _github_repo_slug(remote_url)
+    if not slug or not tag:
+        return None
+    url = f"https://api.github.com/repos/{slug}/releases/tags/{quote(tag, safe='')}"
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "paper-radar"}
+    try:
+        with requests.Session() as session:
+            mode = (proxy or {}).get("mode", "inherit") if isinstance(proxy, dict) else "inherit"
+            address = (proxy or {}).get("address", "") if isinstance(proxy, dict) else ""
+            if mode == "direct":
+                session.trust_env = False
+            elif mode == "manual" and address:
+                session.proxies = {"http": address, "https": address}
+            response = session.get(url, headers=headers, timeout=timeout)
+            if response.status_code != 200:
+                return None
+            data = response.json()
+    except (requests.RequestException, ValueError, OSError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    body = str(data.get("body") or "").strip()
+    items = _parse_markdown_bullets(body.splitlines())
+    plain_lines = []
+    if not items and body:
+        for line in body.splitlines():
+            s = _clean_inline_markdown(line.lstrip("#").strip())
+            if s:
+                plain_lines.append(s)
+                if len(plain_lines) >= 6:
+                    break
+    return {
+        "tag": tag,
+        "name": str(data.get("name") or tag).strip(),
+        "published_at": str(data.get("published_at") or "")[:10],
+        "url": str(data.get("html_url") or f"https://github.com/{slug}/releases/tag/{quote(tag, safe='')}"),
+        "items": items,
+        "summary": "\n".join(plain_lines),
+    }
+
+
 def check_update(channel="stable", *, root=None, proxy=None, timeout=20):
     """List release tags and return the newest one allowed by ``channel``."""
     if channel not in CHANNELS:
@@ -203,7 +328,8 @@ def check_update(channel="stable", *, root=None, proxy=None, timeout=20):
     root = Path(root) if root is not None else application_root()
     result = {"channel": channel, "available": False, "latest": None,
               "current_version": __version__, "current_commit": None,
-              "can_apply": False, "reason": None}
+              "can_apply": False, "reason": None,
+              "changelog": read_changelog(root), "latest_notes": None}
     if not (root / ".git").exists():
         result["reason"] = "当前安装不是 Git 源码检出，无法自动更新，请手动升级或重新克隆仓库"
         return result
@@ -234,6 +360,9 @@ def check_update(channel="stable", *, root=None, proxy=None, timeout=20):
         result["available"] = True
         result["latest"] = {"version": str(latest["version"]), "tag": latest["tag"],
                             "revision": latest["revision"].lower()}
+        result["latest_notes"] = fetch_release_notes(
+            result.get("remote_url", ""), latest["tag"], proxy=proxy, timeout=min(timeout, 6),
+        )
     else:
         result["reason"] = "没有找到高于当前版本的发布标签"
     return result

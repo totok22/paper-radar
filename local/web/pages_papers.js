@@ -2,7 +2,7 @@ import {
   api, el, setChildren, icon, safeUrl, dateKey, formatTime, triggerBlobDownload, copyText,
   displayScore, scoreClass, paperPdfUrl, isPaperOA, paperPrimaryLink,
   parseAuthors, formatAuthorsShort, getAccessButtons, isInWatchlist,
-  extractSubScores, renderCitationContext,
+  extractSubScores, renderCitationContext, chunkArray, doiUrl, arxivAbsUrl, openalexUrl,
 } from './api.js';
 
 const DISLIKE_REASONS = [
@@ -874,17 +874,36 @@ export function renderPapersView(root, ctx) {
       }
     }
 
-    if (filtered.length > limit) {
+    if (filtered.length > limit || limit > 50) {
       children.push(
-        el('div', { style: { padding: '12px 16px', textAlign: 'center', borderTop: '1px solid var(--border)' } },
-          el('button', {
-            type: 'button',
-            class: 'btn btn-secondary btn-sm',
-            onclick: () => {
-              state.paperLimit = limit + 50;
-              actions.rerender();
-            },
-          }, `显示更多（还有 ${filtered.length - limit} 篇）`),
+        el('div', { class: 'citation-toggle-row', style: { padding: '12px 16px', marginTop: '0' } },
+          el('span', { class: 'meta-muted num' }, `已显示 ${visibleSlice.length} / ${filtered.length} 篇`),
+          el('div', { class: 'paper-actions-group' },
+            filtered.length > limit ? el('button', {
+              type: 'button',
+              class: 'btn btn-secondary btn-sm',
+              onclick: () => {
+                state.paperLimit = limit + 50;
+                actions.rerender();
+              },
+            }, `显示更多（还有 ${filtered.length - limit} 篇）`) : null,
+            filtered.length - limit > 50 && filtered.length <= 500 ? el('button', {
+              type: 'button',
+              class: 'btn btn-ghost btn-sm',
+              onclick: () => {
+                state.paperLimit = filtered.length;
+                actions.rerender();
+              },
+            }, '显示全部') : null,
+            limit > 50 ? el('button', {
+              type: 'button',
+              class: 'btn btn-ghost btn-sm',
+              onclick: () => {
+                state.paperLimit = 50;
+                actions.rerender();
+              },
+            }, '收起至前 50 篇 ▴') : null,
+          ),
         ),
       );
     }
@@ -1008,6 +1027,7 @@ function renderInlineExpandedBlock(p, density, ctx) {
   const authors = parseAuthors(p.authors);
   const citationNode = renderCitationContext(p.payload?.citation_context);
   const ver = p.version;
+  const rigorList = Array.isArray(p.payload?.signals?.rigor_hits) ? p.payload.signals.rigor_hits : [];
 
   return el('div', { class: 'paper-inline-expand' },
     // In compact mode, digest wasn't shown in the single line, so show it first on expand!
@@ -1024,6 +1044,10 @@ function renderInlineExpandedBlock(p, density, ctx) {
 
     authors.length > 0 ? el('div', { class: 'meta-muted', style: { fontSize: '12px' } },
       `作者：${authors.join(', ')}`,
+    ) : null,
+
+    rigorList.length > 0 ? el('div', { class: 'meta-muted', style: { fontSize: '12px' } },
+      `基准命中：${rigorList.join(' / ')}`,
     ) : null,
 
     ver ? el('div', { class: 'meta-muted', style: { fontSize: '12px', color: 'var(--ok)' } },
@@ -1396,8 +1420,9 @@ function renderPaperRow(p, filteredKeys, density, groupedByDate, ctx) {
   ) : null;
 
   const authorsShort = formatAuthorsShort(p.authors, 3);
-  const rigorHits = Array.isArray(signals.rigor_hits) && signals.rigor_hits.length
-    ? `基准 ${signals.rigor_hits.slice(0, 3).join('/')}`
+  const rigorList = Array.isArray(signals.rigor_hits) ? signals.rigor_hits : [];
+  const rigorHits = rigorList.length
+    ? `基准 ${rigorList.slice(0, 3).join('/')}${rigorList.length > 3 ? ` +${rigorList.length - 3}` : ''}`
     : '';
   const cites = signals.citation_count ?? signals.citations;
   const idLabel = p.arxiv_id ? `arXiv:${p.arxiv_id}` : (p.doi ? `DOI:${p.doi}` : '');
@@ -1420,7 +1445,12 @@ function renderPaperRow(p, filteredKeys, density, groupedByDate, ctx) {
   if (authorsShort) metaItems.push(el('span', null, authorsShort));
   if (p.published) metaItems.push(el('span', null, `发表 ${p.published}`));
   if (!groupedByDate && p.pushed_date) metaItems.push(el('span', null, `推送 ${p.pushed_date}`));
-  if (rigorHits) metaItems.push(el('span', { class: 'sig-tag' }, rigorHits));
+  if (rigorHits) {
+    metaItems.push(el('span', {
+      class: 'sig-tag',
+      title: rigorList.length > 3 ? rigorList.join(' / ') : undefined,
+    }, rigorHits));
+  }
   if (signals.max_hindex) metaItems.push(el('span', { class: 'sig-tag num' }, `h-index ${signals.max_hindex}`));
   if (cites) metaItems.push(el('span', { class: 'sig-tag num' }, `引用 ${cites}`));
   if (signals.institution) metaItems.push(el('span', { class: 'sig-tag' }, signals.institution));
@@ -1584,10 +1614,16 @@ function renderDetailPane(p, ctx) {
 
       citationNode,
 
+      Array.isArray(signals.rigor_hits) && signals.rigor_hits.length ? el('div', { class: 'meta-muted', style: { fontSize: '12px' } },
+        `基准命中：${signals.rigor_hits.join(' / ')}`,
+      ) : null,
+
       (p.arxiv_id || p.doi || p.openalex_id) ? el('div', { class: 'paper-ids' },
-        p.arxiv_id ? el('span', null, `arXiv:${p.arxiv_id}`) : null,
-        p.doi ? el('span', null, `DOI:${p.doi}`) : null,
-        p.openalex_id ? el('span', null, `OpenAlex:${p.openalex_id}`) : null,
+        p.arxiv_id ? el('a', { href: arxivAbsUrl(p.arxiv_id), target: '_blank', rel: 'noopener noreferrer' }, `arXiv:${p.arxiv_id}`) : null,
+        p.doi ? el('a', { href: doiUrl(p.doi), target: '_blank', rel: 'noopener noreferrer' }, `DOI:${p.doi}`) : null,
+        p.openalex_id ? (openalexUrl(p.openalex_id)
+          ? el('a', { href: openalexUrl(p.openalex_id), target: '_blank', rel: 'noopener noreferrer' }, `OpenAlex:${p.openalex_id}`)
+          : el('span', null, `OpenAlex:${p.openalex_id}`)) : null,
       ) : null,
 
       el('div', { class: 'paper-actions-group', style: { paddingTop: '8px', borderTop: '1px solid var(--border)' } },
@@ -1787,7 +1823,9 @@ async function handleBatchInboxState(keys, payload, ctx, okMessage) {
   }
   ctx.actions.rerender();
   try {
-    await api.postPaperState(keys, payload);
+    for (const batch of chunkArray(keys, 2000)) {
+      await api.postPaperState(batch, payload);
+    }
     ctx.actions.toast(`${okMessage}（${keys.length} 篇）`, 'ok');
   } catch (err) {
     for (const [k, st] of prevStates) {
@@ -1824,12 +1862,18 @@ async function handleLocatePaper(key, ctx) {
 }
 
 async function handleBatchFetch(keys, ctx) {
+  const unique = Array.from(new Set(keys)).filter(Boolean);
+  if (!unique.length) return;
+  const targets = unique.slice(0, 100);
+  if (unique.length > 100) {
+    ctx.actions.toast(`单次最多提交 100 篇下载任务，已先提交前 100 篇（共选 ${unique.length} 篇）`, 'warn');
+  }
   try {
-    const res = await api.postFetch({ keys });
+    const res = await api.postFetch({ keys: targets });
     const jobs = Array.isArray(res.jobs) ? res.jobs : (res.id ? [res] : []);
     ctx.actions.trackJobs(jobs);
     ctx.actions.toast(
-      `已提交 ${keys.length} 篇下载任务`,
+      `已提交 ${targets.length} 篇下载任务`,
       'ok',
       { label: '查看队列', onClick: () => ctx.actions.navigate('downloads') },
     );
@@ -1839,6 +1883,10 @@ async function handleBatchFetch(keys, ctx) {
 }
 
 async function handleExport(keys, format, ctx) {
+  if (keys.length > 2000) {
+    ctx.actions.toast(`单次导出上限为 2000 篇，当前已选 ${keys.length} 篇，请分批或筛选后导出`, 'warn');
+    return;
+  }
   try {
     const { blob, filename, text } = await api.postExport(keys, format);
     triggerBlobDownload(blob, filename);

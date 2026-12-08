@@ -11,7 +11,7 @@ from paper_radar.store import now
 from paper_radar.validate import ConfigError
 
 _SEARCH_ID = re.compile(r"[A-Za-z0-9_-]+")
-_HISTORY_LIMIT = 50
+_HISTORY_LIMIT = 200
 
 
 def _valid_id(search_id: str) -> bool:

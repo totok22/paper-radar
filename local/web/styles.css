@@ -1414,6 +1414,61 @@ button {
   margin-bottom: 2px;
 }
 
+.citation-toggle-row {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.citation-toggle-row.is-top {
+  margin-top: 0;
+  padding-top: 0;
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-top: none;
+  border-bottom: 1px solid var(--border);
+}
+
+.citation-toggle-btn {
+  height: auto;
+  min-height: 24px;
+  padding: 3px 9px;
+  line-height: 1.35;
+  white-space: normal;
+  text-align: left;
+}
+
+.paper-citation-box .citation-toggle-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.citation-more {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.citation-more > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent-ink);
+  user-select: none;
+}
+
+.citation-more > summary:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
 .paper-ids {
   display: flex;
   flex-wrap: wrap;
@@ -2250,13 +2305,156 @@ button {
 .ops-form .field { margin: 0; }
 .ops-form .btn { justify-self: start; }
 
-.update-channel-field { max-width: 15rem; }
-.update-status { margin: 0 0 10px; overflow-wrap: anywhere; }
+.update-summary-card {
+  margin-top: 12px;
+  padding: 14px 16px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.update-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 6px;
+}
+
+.update-version-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.update-version-num {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.update-status {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.update-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.update-repo-link {
+  color: var(--link);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.update-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.update-setting-info {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.update-setting-info .field-label {
+  margin-bottom: 3px;
+}
+
+.update-setting-info .field-hint {
+  margin: 0;
+}
+
+.update-setting-control {
+  flex: 0 0 180px;
+}
+
+.update-setting-control .select {
+  width: 100%;
+}
+
+.update-release-notes {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.changelog-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.changelog-entry {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.changelog-entry:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.changelog-entry-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 6px;
+}
+
+.changelog-entry-ver {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.changelog-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.75px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.changelog-list li {
+  overflow-wrap: anywhere;
+}
+
+.changelog-list strong {
+  color: var(--ink);
+  font-weight: 600;
+}
 
 @media (max-width: 620px) {
   .ops-local-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .ops-local-schedule { border-left: 0; border-top: 1px solid var(--border); padding: 12px 0 0; }
   .ops-local-schedule .btn { margin-top: 4px; }
+  .update-setting-control { flex: 1 1 100%; }
 }
 
 @media (max-width: 440px) {

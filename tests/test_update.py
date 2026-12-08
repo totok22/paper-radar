@@ -381,3 +381,74 @@ def test_standalone_data_workspace_init_and_cli_data_dir(tmp_path, monkeypatch):
     assert not (local_cfg.parent / ".github/workflows/daily.yml").exists()
     assert (local_cfg.parent / ".cache/console.json").is_file()
     assert '"auto_pull": false' in (local_cfg.parent / ".cache/console.json").read_text(encoding="utf-8")
+
+
+def test_read_changelog_and_api_endpoint(tmp_path, monkeypatch):
+    entries = update.read_changelog(ROOT)
+    assert len(entries) >= 2
+    published = [e for e in entries if not e["is_unreleased"]]
+    assert published[0]["version"].startswith("v0.")
+    assert published[0]["date"]
+    assert published[0]["items"] and published[0]["items"][0]["title"]
+
+    # Custom changelog with empty Unreleased section skips empty sections cleanly
+    sample = tmp_path / "CHANGELOG.md"
+    sample.write_text(
+        "# 更新日志\n\n## 未发布\n\n## v1.0.0（2026-12-10）\n\n"
+        "- **核心更新**。支持查看 [更新日志](CHANGELOG.md)。\n"
+        "- 普通变更项\n",
+        encoding="utf-8",
+    )
+    parsed = update.read_changelog(tmp_path)
+    assert len(parsed) == 1
+    assert parsed[0] == {
+        "version": "v1.0.0",
+        "date": "2026-12-10",
+        "is_unreleased": False,
+        "items": [
+            {"title": "核心更新", "text": "支持查看 更新日志。"},
+            {"title": "", "text": "普通变更项"},
+        ],
+    }
+
+    # Non-GitHub remotes do not hit the network
+    assert update.fetch_release_notes("/tmp/origin.git", "v1.0.0") is None
+    assert update._github_repo_slug("git@github.com:totok22/paper-radar.git") == "totok22/paper-radar"
+
+    monkeypatch.setenv("PAPER_RADAR_WORKSPACES_FILE", str(tmp_path / "workspaces.json"))
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("topics: []\n", encoding="utf-8")
+    from local.server import Console
+    app = Console(cfg)
+    try:
+        res = app.changelog()
+        assert isinstance(res.get("entries"), list) and len(res["entries"]) >= 2
+    finally:
+        app.close()
+
+    # Many changelog entries (>12) are not silently truncated
+    many = tmp_path / "many"
+    many.mkdir()
+    (many / "CHANGELOG.md").write_text(
+        "# 更新日志\n\n" + "\n\n".join(
+            f"## v0.{i}.0（2026-12-0{(i % 9) + 1}）\n\n- **更新 {i}**。说明"
+            for i in range(15, 0, -1)
+        ),
+        encoding="utf-8",
+    )
+    assert len(update.read_changelog(many)) == 15
+
+    # WorkspaceRegistry exposes sanitized remote_url when .git/config has credentials
+    from local.workspaces import WorkspaceRegistry
+
+    ws_dir = tmp_path / "ws-with-git"
+    (ws_dir / ".git").mkdir(parents=True)
+    (ws_dir / ".git/config").write_text(
+        '[remote "origin"]\n\turl = https://user:secret_tok@github.com/totok22/paper-radar-data.git\n',
+        encoding="utf-8",
+    )
+    ws_cfg = ws_dir / "config.yaml"
+    ws_cfg.write_text("topics: []\n", encoding="utf-8")
+    reg = WorkspaceRegistry(ws_cfg, tmp_path / "ws_reg.json")
+    assert reg.list()[0]["remote_url"] == "https://github.com/totok22/paper-radar-data.git"
+

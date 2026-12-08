@@ -1,6 +1,6 @@
 import {
   api, el, setChildren, deepClone, safeUrl, formatTime, copyText, triggerBlobDownload,
-  isJobActive, jobKindLabel, jobStatusInfo,
+  isJobActive, jobKindLabel, jobStatusInfo, doiUrl, arxivAbsUrl, openalexUrl, parseAuthorLink,
 } from './api.js';
 
 function formatBytes(bytes) {
@@ -259,6 +259,11 @@ export function renderDownloadsView(root, ctx) {
       ['attention', '待认证 / 失败'],
     ];
 
+    const JOBS_PAGE_SIZE = 20;
+    const jobsLimit = Math.max(JOBS_PAGE_SIZE, Number(state.jobsLimit) || JOBS_PAGE_SIZE);
+    const visibleJobs = filteredJobs.slice(0, jobsLimit);
+    const hasMoreJobs = filteredJobs.length > jobsLimit;
+
     mainPanel = el('section', { class: 'panel' },
       el('div', { class: 'panel-head' },
         el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
@@ -269,7 +274,7 @@ export function renderDownloadsView(root, ctx) {
           filterTabs.map(([id, label]) => el('button', {
             type: 'button',
             class: `segmented-btn${filterMode === id ? ' is-active' : ''}`,
-            onclick: () => { state.downloadFilter = id; actions.rerender(); },
+            onclick: () => { state.downloadFilter = id; state.jobsLimit = JOBS_PAGE_SIZE; actions.rerender(); },
           }, label)),
         ),
       ),
@@ -282,7 +287,29 @@ export function renderDownloadsView(root, ctx) {
             el('h3', null, '暂无任务记录'),
             el('p', null, '可在上方输入 DOI / arXiv ID，或从收件箱提交 PDF 下载。'),
           )
-        : el('div', null, filteredJobs.map((job) => renderJobRow(job, ctx))),
+        : el('div', null,
+            el('div', null, visibleJobs.map((job) => renderJobRow(job, ctx))),
+            (hasMoreJobs || jobsLimit > JOBS_PAGE_SIZE) ? el('div', { class: 'citation-toggle-row' },
+              el('span', { class: 'meta-muted num' }, `已显示 ${visibleJobs.length} / ${filteredJobs.length} 条任务`),
+              el('div', { class: 'paper-actions-group' },
+                hasMoreJobs ? el('button', {
+                  type: 'button',
+                  class: 'btn btn-secondary btn-xs',
+                  onclick: () => { state.jobsLimit = jobsLimit + JOBS_PAGE_SIZE; actions.rerender(); },
+                }, `显示更多（还有 ${filteredJobs.length - visibleJobs.length} 条）`) : null,
+                hasMoreJobs && filteredJobs.length - visibleJobs.length > JOBS_PAGE_SIZE ? el('button', {
+                  type: 'button',
+                  class: 'btn btn-ghost btn-xs',
+                  onclick: () => { state.jobsLimit = filteredJobs.length; actions.rerender(); },
+                }, '展开全部') : null,
+                jobsLimit > JOBS_PAGE_SIZE ? el('button', {
+                  type: 'button',
+                  class: 'btn btn-ghost btn-xs',
+                  onclick: () => { state.jobsLimit = JOBS_PAGE_SIZE; actions.rerender(); },
+                }, `收起至前 ${JOBS_PAGE_SIZE} 条 ▴`) : null,
+              ),
+            ) : null,
+          ),
     );
   }
 
@@ -315,6 +342,11 @@ function renderDownloadedFilesPanel(files, stats, ctx) {
     }
   };
 
+  const FILES_PAGE_SIZE = 30;
+  const filesLimit = Math.max(FILES_PAGE_SIZE, Number(state.downloadedFilesLimit) || FILES_PAGE_SIZE);
+  const shownFiles = visible.slice(0, filesLimit);
+  const hasMoreFiles = visible.length > filesLimit;
+
   return el('section', { class: 'panel' },
     el('div', { class: 'panel-head' },
       el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
@@ -332,10 +364,12 @@ function renderDownloadedFilesPanel(files, stats, ctx) {
           oninput: (e) => {
             if (e.isComposing) return;
             state.downloadedFilesQuery = e.target.value;
+            state.downloadedFilesLimit = FILES_PAGE_SIZE;
             actions.rerender();
           },
           oncompositionend: (e) => {
             state.downloadedFilesQuery = e.target.value;
+            state.downloadedFilesLimit = FILES_PAGE_SIZE;
             actions.rerender();
           },
         }),
@@ -359,56 +393,90 @@ function renderDownloadedFilesPanel(files, stats, ctx) {
             el('h3', null, files.length === 0 ? '暂无已下载文件' : '没有匹配的文件'),
             el('p', null, files.length === 0 ? '提交 PDF 下载后，校验通过的文件会保存在此处。' : '尝试更换搜索关键词。'),
           )
-        : el('div', null, visible.map((f) => {
-            const title = f.title || f.paper?.title || f.key || '未命名 PDF';
-            return el('div', { class: 'job-row' },
-              el('div', { class: 'job-head' },
-                el('div', { style: { minWidth: '0', flex: '1 1 360px' } },
-                  el('div', { style: { fontWeight: '550', color: 'var(--ink)', overflowWrap: 'anywhere' } }, title),
-                  el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '3px' } },
-                    f.source ? el('span', { class: 'badge badge-accent' }, f.source) : null,
-                    f.pdf_pub_label ? el('span', {
-                      class: `badge${f.pdf_pub_status === 'published' ? ' badge-ok' : (f.pdf_pub_status === 'early_access' ? ' badge-warn' : '')}`,
-                      title: f.pdf_pub_note || '',
-                    }, f.pdf_pub_label) : null,
-                    el('span', { class: 'meta-muted num' }, formatBytes(f.size_bytes)),
-                    f.pages ? el('span', { class: 'meta-muted num' }, `${f.pages} 页`) : null,
-                    f.downloaded_at ? el('span', { class: 'meta-muted num' }, formatTime(f.downloaded_at)) : null,
-                    f.paper?.doi ? el('span', { class: 'mono meta-muted' }, `DOI:${f.paper.doi}`) : null,
-                    f.paper?.arxiv_id ? el('span', { class: 'mono meta-muted' }, `arXiv:${f.paper.arxiv_id}`) : null,
+        : el('div', null,
+            shownFiles.map((f) => {
+              const title = f.title || f.paper?.title || f.key || '未命名 PDF';
+              const fDoi = f.paper?.doi;
+              const fArxiv = f.paper?.arxiv_id;
+              return el('div', { class: 'job-row' },
+                el('div', { class: 'job-head' },
+                  el('div', { style: { minWidth: '0', flex: '1 1 360px' } },
+                    el('div', { style: { fontWeight: '550', color: 'var(--ink)', overflowWrap: 'anywhere' } }, title),
+                    el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '3px' } },
+                      f.source ? el('span', { class: 'badge badge-accent' }, f.source) : null,
+                      f.pdf_pub_label ? el('span', {
+                        class: `badge${f.pdf_pub_status === 'published' ? ' badge-ok' : (f.pdf_pub_status === 'early_access' ? ' badge-warn' : '')}`,
+                        title: f.pdf_pub_note || '',
+                      }, f.pdf_pub_label) : null,
+                      el('span', { class: 'meta-muted num' }, formatBytes(f.size_bytes)),
+                      f.pages ? el('span', { class: 'meta-muted num' }, `${f.pages} 页`) : null,
+                      f.downloaded_at ? el('span', { class: 'meta-muted num' }, formatTime(f.downloaded_at)) : null,
+                      fDoi ? el('a', {
+                        href: doiUrl(fDoi),
+                        target: '_blank',
+                        rel: 'noopener noreferrer',
+                        class: 'mono meta-muted',
+                      }, `DOI:${fDoi}`) : null,
+                      fArxiv ? el('a', {
+                        href: arxivAbsUrl(fArxiv),
+                        target: '_blank',
+                        rel: 'noopener noreferrer',
+                        class: 'mono meta-muted',
+                      }, `arXiv:${fArxiv}`) : null,
+                    ),
+                  ),
+                  el('div', { class: 'paper-actions-group' },
+                    el('a', {
+                      class: 'btn btn-secondary btn-xs',
+                      href: api.paperPdfUrl(f.key),
+                      target: '_blank',
+                      rel: 'noopener noreferrer',
+                    }, '打开 PDF'),
+                    el('button', {
+                      type: 'button',
+                      class: 'btn btn-ghost btn-xs',
+                      onclick: () => api.postOpenPaper(f.key).catch((e) => actions.toast(e.message, 'err')),
+                    }, '定位'),
+                    el('button', {
+                      type: 'button',
+                      class: 'btn btn-danger btn-xs',
+                      onclick: async () => {
+                        if (!window.confirm(`确定删除本地 PDF「${title}」？`)) return;
+                        try {
+                          const res = await api.deleteDownload(f.key);
+                          actions.toast(res.deleted ? `已删除（释放 ${formatBytes(res.freed_bytes || 0)}）` : '记录已移除', 'ok');
+                          await ensureDownloadStats(ctx, true);
+                          actions.loadPapers?.(true, true);
+                        } catch (err) {
+                          actions.toast(`删除失败：${err.message}`, 'err');
+                        }
+                      },
+                    }, '删除'),
                   ),
                 ),
-                el('div', { class: 'paper-actions-group' },
-                  el('a', {
-                    class: 'btn btn-secondary btn-xs',
-                    href: api.paperPdfUrl(f.key),
-                    target: '_blank',
-                    rel: 'noopener noreferrer',
-                  }, '打开 PDF'),
-                  el('button', {
-                    type: 'button',
-                    class: 'btn btn-ghost btn-xs',
-                    onclick: () => api.postOpenPaper(f.key).catch((e) => actions.toast(e.message, 'err')),
-                  }, '定位'),
-                  el('button', {
-                    type: 'button',
-                    class: 'btn btn-danger btn-xs',
-                    onclick: async () => {
-                      if (!window.confirm(`确定删除本地 PDF「${title}」？`)) return;
-                      try {
-                        const res = await api.deleteDownload(f.key);
-                        actions.toast(res.deleted ? `已删除（释放 ${formatBytes(res.freed_bytes || 0)}）` : '记录已移除', 'ok');
-                        await ensureDownloadStats(ctx, true);
-                        actions.loadPapers?.(true, true);
-                      } catch (err) {
-                        actions.toast(`删除失败：${err.message}`, 'err');
-                      }
-                    },
-                  }, '删除'),
-                ),
+              );
+            }),
+            (hasMoreFiles || filesLimit > FILES_PAGE_SIZE) ? el('div', { class: 'citation-toggle-row' },
+              el('span', { class: 'meta-muted num' }, `已显示 ${shownFiles.length} / ${visible.length} 个文件`),
+              el('div', { class: 'paper-actions-group' },
+                hasMoreFiles ? el('button', {
+                  type: 'button',
+                  class: 'btn btn-secondary btn-xs',
+                  onclick: () => { state.downloadedFilesLimit = filesLimit + FILES_PAGE_SIZE; actions.rerender(); },
+                }, `显示更多（还有 ${visible.length - shownFiles.length} 个）`) : null,
+                hasMoreFiles && visible.length - shownFiles.length > FILES_PAGE_SIZE && visible.length <= 500 ? el('button', {
+                  type: 'button',
+                  class: 'btn btn-ghost btn-xs',
+                  onclick: () => { state.downloadedFilesLimit = visible.length; actions.rerender(); },
+                }, '显示全部') : null,
+                filesLimit > FILES_PAGE_SIZE ? el('button', {
+                  type: 'button',
+                  class: 'btn btn-ghost btn-xs',
+                  onclick: () => { state.downloadedFilesLimit = FILES_PAGE_SIZE; actions.rerender(); },
+                }, `收起至前 ${FILES_PAGE_SIZE} 个 ▴`) : null,
               ),
-            );
-          })),
+            ) : null,
+          ),
   );
 }
 
@@ -416,25 +484,23 @@ function formatJobResultSummary(job) {
   const r = job?.result;
   if (!r || typeof r !== 'object') return null;
   if (job.kind === 'git_pull') {
-    const rev = r.revision ? String(r.revision).slice(0, 7) : '';
     const updated = Array.isArray(r.updated) ? r.updated : [];
-    const parts = [
-      updated.length > 0 ? `更新 ${updated.length} 个文件（${updated.slice(0, 3).join('、')}${updated.length > 3 ? '…' : ''}）` : '已是最新，无新增数据',
-      rev ? `版本 ${rev}` : '',
-    ].filter(Boolean);
-    return parts.join(' · ');
+    const text = updated.length > 0
+      ? `更新 ${updated.length} 个文件（${updated.slice(0, 3).join('、')}${updated.length > 3 ? '…' : ''}）`
+      : '已是最新，无新增数据';
+    return { text, files: updated.length > 3 ? updated : null };
   }
   if (job.kind === 'git_sync') {
-    return r.pushed === false ? '无待推送更改' : `已同步到远端${r.revision ? ` (${String(r.revision).slice(0, 7)})` : ''}`;
+    return { text: r.pushed === false ? '无待推送更改' : '已同步到远端' };
   }
   if (job.kind === 'eval' && r.total != null) {
-    return `通过 ${r.passed ?? 0} / ${r.total}${r.failed ? `（失败 ${r.failed} 项）` : ''}`;
+    return { text: `通过 ${r.passed ?? 0} / ${r.total}${r.failed ? `（失败 ${r.failed} 项）` : ''}` };
   }
   if (job.kind === 'zotero_sync' && r.items != null) {
-    return `已导出 ${r.items} 条文献清单`;
+    return { text: `已导出 ${r.items} 条文献清单` };
   }
   if (job.kind === 'adhoc_search' && r.search_id) {
-    return `检索完成（记录 #${r.search_id}）`;
+    return { text: '检索已完成', searchId: r.search_id };
   }
   return null;
 }
@@ -454,9 +520,17 @@ function renderJobRow(job, ctx) {
         active ? el('span', { class: 'job-spinner', 'aria-hidden': 'true' }) : null,
         el('strong', null, jobKindLabel(job.kind)),
         el('span', { class: `badge ${stInfo.cls}` }, stInfo.label),
-        summaryText ? el('span', { class: 'meta-muted num' }, summaryText) : null,
-        el('span', { class: 'mono meta-muted', title: '任务编号' }, `#${job.id}`),
-        el('span', { class: 'meta-muted num' }, formatTime(job.created_at)),
+        summaryText ? el('span', { class: 'meta-muted num' }, summaryText.text) : null,
+        summaryText?.searchId ? el('button', {
+          type: 'button',
+          class: 'btn btn-ghost btn-xs',
+          onclick: () => {
+            state.adhocActiveId = summaryText.searchId;
+            actions.loadAdhocDetail?.(summaryText.searchId);
+            actions.navigate('adhoc');
+          },
+        }, '查看检索结果 →') : null,
+        el('span', { class: 'meta-muted num', title: `内部任务编号：${job.id}` }, formatTime(job.created_at)),
       ),
       el('div', { class: 'paper-actions-group' },
         logText ? el('button', {
@@ -475,6 +549,12 @@ function renderJobRow(job, ctx) {
         }, '刷新'),
       ),
     ),
+
+    summaryText?.files ? el('details', { class: 'ops-advanced', style: { marginTop: '6px' } },
+      el('summary', null, `查看全部 ${summaryText.files.length} 个已更新文件`),
+      el('div', { class: 'mono meta-muted', style: { marginTop: '4px', fontSize: '12px', overflowWrap: 'anywhere' } },
+        summaryText.files.join('、')),
+    ) : null,
 
     job.error ? el('div', { class: 'banner banner-err', style: { marginTop: '8px', marginBottom: '0' } },
       el('span', null, job.error),
@@ -890,9 +970,19 @@ export function renderZoteroView(root, ctx) {
   };
   walk(roots, 0);
 
+  const ZOTERO_ROWS_PAGE_SIZE = 80;
+  const zoteroLimit = Math.max(ZOTERO_ROWS_PAGE_SIZE, Number(state.zoteroRowsLimit) || ZOTERO_ROWS_PAGE_SIZE);
+  const shownRows = visibleRows.slice(0, zoteroLimit);
+  const hasMoreRows = visibleRows.length > zoteroLimit;
+
   const treePanel = el('section', { class: 'panel' },
     el('div', { class: 'panel-head' },
-      el('h2', { class: 'panel-title' }, '集合去重与兴趣映射'),
+      el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+        el('h2', { class: 'panel-title' }, '集合去重与兴趣映射'),
+        collections.length > 0 ? el('span', { class: 'meta-muted num' },
+          q ? `匹配 ${visibleRows.length} / ${collections.length} 个` : `共 ${collections.length} 个`,
+        ) : null,
+      ),
       el('div', { class: 'paper-actions-group' },
         el('input', {
           id: 'zotero-search',
@@ -904,10 +994,12 @@ export function renderZoteroView(root, ctx) {
           oninput: (e) => {
             if (e.isComposing) return;
             state.zoteroFilter = e.target.value;
+            state.zoteroRowsLimit = ZOTERO_ROWS_PAGE_SIZE;
             actions.rerender();
           },
           oncompositionend: (e) => {
             state.zoteroFilter = e.target.value;
+            state.zoteroRowsLimit = ZOTERO_ROWS_PAGE_SIZE;
             actions.rerender();
           },
         }),
@@ -921,6 +1013,7 @@ export function renderZoteroView(root, ctx) {
           class: 'btn btn-secondary btn-sm',
           onclick: () => {
             collections.forEach((c) => state.zoteroCollapsed.add(c.key));
+            state.zoteroRowsLimit = ZOTERO_ROWS_PAGE_SIZE;
             actions.rerender();
           },
         }, '折叠'),
@@ -932,13 +1025,14 @@ export function renderZoteroView(root, ctx) {
           el('h3', null, '未读取到本机 Zotero 集合'),
           el('p', null, '确认 ~/Zotero/zotero.sqlite 存在或 Zotero 本地只读服务已开启；也可在「系统设置 → 密钥」配置云端 Web API。'),
         )
-      : el('div', { class: 'zotero-tree' },
-          el('div', { class: 'tree-row tree-row-head' },
-            el('div', null, '集合'),
-            el('div', null, '用于去重'),
-            el('div', null, '兴趣来源'),
-          ),
-          visibleRows.map(({ node, depth, hasChildren, isExpanded }) => {
+      : el('div', null,
+          el('div', { class: 'zotero-tree' },
+            el('div', { class: 'tree-row tree-row-head' },
+              el('div', null, '集合'),
+              el('div', null, '用于去重'),
+              el('div', null, '兴趣来源'),
+            ),
+            shownRows.map(({ node, depth, hasChildren, isExpanded }) => {
             const { roleKey, dedup, role, topic } = resolveCollectionState(node, draft);
             const currentSelectVal = (role === 'positive' || role === 'negative') && topic
               ? `${role === 'negative' ? 'neg' : 'pos'}:${topic}`
@@ -1052,6 +1146,27 @@ export function renderZoteroView(root, ctx) {
               }, selectChildren),
             );
           }),
+          ),
+          (hasMoreRows || zoteroLimit > ZOTERO_ROWS_PAGE_SIZE) ? el('div', { class: 'citation-toggle-row' },
+            el('span', { class: 'meta-muted num' }, `已显示 ${shownRows.length} / ${visibleRows.length} 个集合`),
+            el('div', { class: 'paper-actions-group' },
+              hasMoreRows ? el('button', {
+                type: 'button',
+                class: 'btn btn-secondary btn-xs',
+                onclick: () => { state.zoteroRowsLimit = zoteroLimit + ZOTERO_ROWS_PAGE_SIZE; actions.rerender(); },
+              }, `显示更多（还有 ${visibleRows.length - shownRows.length} 个）`) : null,
+              hasMoreRows && visibleRows.length - shownRows.length > ZOTERO_ROWS_PAGE_SIZE ? el('button', {
+                type: 'button',
+                class: 'btn btn-ghost btn-xs',
+                onclick: () => { state.zoteroRowsLimit = visibleRows.length; actions.rerender(); },
+              }, '显示全部') : null,
+              zoteroLimit > ZOTERO_ROWS_PAGE_SIZE ? el('button', {
+                type: 'button',
+                class: 'btn btn-ghost btn-xs',
+                onclick: () => { state.zoteroRowsLimit = ZOTERO_ROWS_PAGE_SIZE; actions.rerender(); },
+              }, `收起至前 ${ZOTERO_ROWS_PAGE_SIZE} 个 ▴`) : null,
+            ),
+          ) : null,
         ),
   );
 
@@ -1097,6 +1212,8 @@ async function handleZoteroSync(ctx) {
 // =========================================================================
 // Page 4: 追踪清单与引用动态（Watchlist）
 // =========================================================================
+
+const WATCH_CITATION_PREVIEW_LIMIT = 6;
 
 function normalizeWatchPaper(entry, idx) {
   if (typeof entry === 'string') {
@@ -1317,18 +1434,83 @@ export function renderWatchlistView(root, ctx) {
         ),
   );
 
+  const WATCH_PAPERS_PAGE_SIZE = 20;
+  const WATCH_AUTHORS_PREVIEW_LIMIT = 24;
+  const wq = (state.watchFilter || '').trim().toLowerCase();
+  const filteredPapers = wq
+    ? papers.filter((wp) => {
+        const hay = [wp.title, wp.key, wp.doi, wp.arxiv_id, wp.openalex_id].filter(Boolean).join(' ').toLowerCase();
+        return hay.includes(wq);
+      })
+    : papers;
+  const papersLimit = Math.max(WATCH_PAPERS_PAGE_SIZE, Number(state.watchPapersLimit) || WATCH_PAPERS_PAGE_SIZE);
+  const shownPapers = filteredPapers.slice(0, papersLimit);
+  const hasMoreWatchPapers = filteredPapers.length > papersLimit;
+
   const papersPanel = el('section', { class: 'panel' },
     el('div', { class: 'panel-head' },
-      el('h2', { class: 'panel-title' }, '已追踪论文'),
-      el('span', { class: 'meta-muted num' }, `${papers.length} 篇`),
+      el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+        el('h2', { class: 'panel-title' }, '已追踪论文'),
+        el('span', { class: 'meta-muted num' }, wq ? `${filteredPapers.length} / ${papers.length} 篇` : `${papers.length} 篇`),
+      ),
+      papers.length > 6 ? el('input', {
+        id: 'watchlist-search',
+        type: 'search',
+        class: 'input input-sm',
+        style: { width: '210px' },
+        placeholder: '筛选标题、DOI 或 arXiv…',
+        value: state.watchFilter || '',
+        oninput: (e) => {
+          if (e.isComposing) return;
+          state.watchFilter = e.target.value;
+          state.watchPapersLimit = WATCH_PAPERS_PAGE_SIZE;
+          actions.rerender();
+        },
+        oncompositionend: (e) => {
+          state.watchFilter = e.target.value;
+          state.watchPapersLimit = WATCH_PAPERS_PAGE_SIZE;
+          actions.rerender();
+        },
+      }) : null,
     ),
     papers.length === 0
       ? el('div', { class: 'empty-state' },
           el('h3', null, '追踪清单为空'),
           el('p', null, '添加基线论文后可跟踪预印本转正与正向引用动态。'),
         )
-      : el('div', null, papers.map((wp) => renderWatchedPaperRow(wp, versions, citations, ctx))),
+      : filteredPapers.length === 0
+        ? el('div', { class: 'empty-state' },
+            el('h3', null, '没有匹配的追踪论文'),
+            el('p', null, '尝试更换筛选关键词。'),
+          )
+        : el('div', null,
+            shownPapers.map((wp, idx) => renderWatchedPaperRow(wp, versions, citations, ctx, idx)),
+            (hasMoreWatchPapers || papersLimit > WATCH_PAPERS_PAGE_SIZE) ? el('div', { class: 'citation-toggle-row' },
+              el('span', { class: 'meta-muted num' }, `已显示 ${shownPapers.length} / ${filteredPapers.length} 篇追踪论文`),
+              el('div', { class: 'paper-actions-group' },
+                hasMoreWatchPapers ? el('button', {
+                  type: 'button',
+                  class: 'btn btn-secondary btn-xs',
+                  onclick: () => { state.watchPapersLimit = papersLimit + WATCH_PAPERS_PAGE_SIZE; actions.rerender(); },
+                }, `显示更多（还有 ${filteredPapers.length - shownPapers.length} 篇）`) : null,
+                hasMoreWatchPapers && filteredPapers.length - shownPapers.length > WATCH_PAPERS_PAGE_SIZE ? el('button', {
+                  type: 'button',
+                  class: 'btn btn-ghost btn-xs',
+                  onclick: () => { state.watchPapersLimit = filteredPapers.length; actions.rerender(); },
+                }, '显示全部') : null,
+                papersLimit > WATCH_PAPERS_PAGE_SIZE ? el('button', {
+                  type: 'button',
+                  class: 'btn btn-ghost btn-xs',
+                  onclick: () => { state.watchPapersLimit = WATCH_PAPERS_PAGE_SIZE; actions.rerender(); },
+                }, `收起至前 ${WATCH_PAPERS_PAGE_SIZE} 篇 ▴`) : null,
+              ),
+            ) : null,
+          ),
   );
+
+  const hasMoreAuthors = authors.length > WATCH_AUTHORS_PREVIEW_LIMIT;
+  const authorsExpanded = hasMoreAuthors && Boolean(state.watchAuthorsExpanded);
+  const shownAuthors = authorsExpanded ? authors : authors.slice(0, WATCH_AUTHORS_PREVIEW_LIMIT);
 
   const authorsPanel = el('section', { class: 'panel' },
     el('div', { class: 'panel-head', style: { marginBottom: '8px' } },
@@ -1353,29 +1535,81 @@ export function renderWatchlistView(root, ctx) {
     ),
     authors.length === 0
       ? el('p', { class: 'meta-muted', style: { margin: '0' } }, '暂未配置追踪学者 ID。')
-      : el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
-          authors.map((a) => el('span', { class: 'badge', style: { padding: '3px 8px' } },
-            el('span', { class: 'mono' }, String(a)),
+      : el('div', null,
+          el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
+            shownAuthors.map((a) => {
+              const authorHref = parseAuthorLink(a);
+              return el('span', { class: 'badge', style: { padding: '3px 8px' } },
+                authorHref
+                  ? el('a', { href: authorHref, target: '_blank', rel: 'noopener noreferrer', class: 'mono' }, String(a))
+                  : el('span', { class: 'mono' }, String(a)),
+                el('button', {
+                  type: 'button',
+                  class: 'btn btn-ghost btn-xs',
+                  style: { height: '17px', padding: '0 4px', marginLeft: '3px' },
+                  'aria-label': `移除作者 ${a}`,
+                  onclick: () => handleRemoveAuthor(authors, a, ctx),
+                }, '×'),
+              );
+            }),
+          ),
+          hasMoreAuthors ? el('div', { class: 'citation-toggle-row' },
             el('button', {
               type: 'button',
-              class: 'btn btn-ghost btn-xs',
-              style: { height: '17px', padding: '0 4px', marginLeft: '3px' },
-              'aria-label': `移除作者 ${a}`,
-              onclick: () => handleRemoveAuthor(authors, a, ctx),
-            }, '×'),
-          )),
+              class: 'btn btn-secondary btn-xs citation-toggle-btn',
+              'aria-expanded': String(authorsExpanded),
+              onclick: () => {
+                state.watchAuthorsExpanded = !state.watchAuthorsExpanded;
+                actions.rerender();
+              },
+            }, authorsExpanded
+              ? `收起学者列表（保留前 ${WATCH_AUTHORS_PREVIEW_LIMIT} 位） ▴`
+              : `展开其余 ${authors.length - WATCH_AUTHORS_PREVIEW_LIMIT} 位学者（共 ${authors.length} 位） ▾`),
+          ) : null,
         ),
   );
 
   setChildren(root, addPaperPanel, papersPanel, authorsPanel);
 }
 
-function renderWatchedPaperRow(wp, versions, citations, ctx) {
-  const { actions } = ctx;
+function renderWatchedPaperRow(wp, versions, citations, ctx, idx = 0) {
+  const { state, actions } = ctx;
   const ver = findVersionForPaper(wp, versions);
   const cites = findCitationsForPaper(wp, citations);
-  const doiUrl = wp.doi ? `https://doi.org/${encodeURIComponent(wp.doi)}` : (ver?.doi ? `https://doi.org/${encodeURIComponent(ver.doi)}` : null);
-  const arxivUrl = wp.arxiv_id ? `https://arxiv.org/abs/${encodeURIComponent(wp.arxiv_id)}` : null;
+  const expandedSet = state.watchExpandedCitations instanceof Set
+    ? state.watchExpandedCitations
+    : (state.watchExpandedCitations = new Set());
+  const WATCH_CITATION_STEP = 60;
+  const hasMoreCites = cites.length > WATCH_CITATION_PREVIEW_LIMIT;
+  const isExpanded = hasMoreCites && expandedSet.has(wp.key);
+  const citeLimits = state.watchCitationLimits && typeof state.watchCitationLimits === 'object'
+    ? state.watchCitationLimits
+    : (state.watchCitationLimits = {});
+  const expandedLimit = cites.length <= WATCH_CITATION_STEP
+    ? cites.length
+    : Math.max(WATCH_CITATION_STEP, Number(citeLimits[wp.key]) || WATCH_CITATION_STEP);
+  const visibleCites = isExpanded ? cites.slice(0, expandedLimit) : cites.slice(0, WATCH_CITATION_PREVIEW_LIMIT);
+  const hiddenCount = cites.length - WATCH_CITATION_PREVIEW_LIMIT;
+  const remainingExpanded = cites.length - visibleCites.length;
+  const listId = `watch-cites-list-${idx}`;
+  const toggleId = `watch-cites-toggle-${idx}`;
+  const toggleExpanded = (focusBottom = false) => {
+    if (expandedSet.has(wp.key)) {
+      expandedSet.delete(wp.key);
+      delete citeLimits[wp.key];
+    } else {
+      expandedSet.add(wp.key);
+      citeLimits[wp.key] = cites.length <= WATCH_CITATION_STEP ? cites.length : WATCH_CITATION_STEP;
+    }
+    actions.rerender();
+    if (focusBottom) {
+      const btn = document.getElementById(toggleId);
+      if (btn instanceof HTMLElement) btn.focus({ preventScroll: true });
+    }
+  };
+  const paperDoiUrl = doiUrl(wp.doi || ver?.doi);
+  const paperArxivUrl = arxivAbsUrl(wp.arxiv_id);
+  const paperOpenalexUrl = openalexUrl(wp.openalex_id);
 
   const verText = ver
     ? [ver.venue, ver.year, ver.volume ? `Vol.${ver.volume}` : null, ver.pages ? `pp.${ver.pages}` : null, ver.doi].filter(Boolean).join(' · ')
@@ -1386,9 +1620,11 @@ function renderWatchedPaperRow(wp, versions, citations, ctx) {
       el('div', { style: { minWidth: '0', flex: '1 1 420px' } },
         el('div', { style: { fontSize: '14px', fontWeight: '600', color: 'var(--ink)', overflowWrap: 'anywhere' } }, wp.title || wp.key),
         el('div', { class: 'paper-ids', style: { marginTop: '3px' } },
-          wp.arxiv_id ? el('a', { href: arxivUrl, target: '_blank', rel: 'noopener noreferrer' }, `arXiv:${wp.arxiv_id}`) : null,
-          wp.doi ? el('a', { href: doiUrl, target: '_blank', rel: 'noopener noreferrer' }, `DOI:${wp.doi}`) : null,
-          wp.openalex_id ? el('span', null, `OpenAlex:${wp.openalex_id}`) : null,
+          wp.arxiv_id ? el('a', { href: paperArxivUrl, target: '_blank', rel: 'noopener noreferrer' }, `arXiv:${wp.arxiv_id}`) : null,
+          wp.doi ? el('a', { href: paperDoiUrl, target: '_blank', rel: 'noopener noreferrer' }, `DOI:${wp.doi}`) : null,
+          wp.openalex_id ? (paperOpenalexUrl
+            ? el('a', { href: paperOpenalexUrl, target: '_blank', rel: 'noopener noreferrer' }, `OpenAlex:${wp.openalex_id}`)
+            : el('span', null, `OpenAlex:${wp.openalex_id}`)) : null,
         ),
       ),
       el('div', { class: 'paper-actions-group' },
@@ -1415,6 +1651,7 @@ function renderWatchedPaperRow(wp, versions, citations, ctx) {
           onclick: async () => {
             try {
               const data = await api.postWatchlist({ remove: [wp._raw] });
+              expandedSet.delete(wp.key);
               if (data && (data.papers || data.authors)) ctx.state.watchlist = data;
               else await actions.loadWatchlist(true);
               actions.rerender();
@@ -1430,25 +1667,71 @@ function renderWatchedPaperRow(wp, versions, citations, ctx) {
     verText ? el('div', { class: 'meta-muted', style: { marginTop: '4px', color: 'var(--ok)' } }, `正式版：${verText}`) : null,
 
     cites.length > 0 ? el('div', { class: 'paper-citation-box', style: { marginTop: '7px' } },
-      cites.slice(0, 6).map((c, i) => {
-        const cTitle = c.title || c.citing_title || '未命名施引文献';
-        const cUrl = safeUrl(c.url || c.link) || (c.doi ? `https://doi.org/${encodeURIComponent(c.doi)}` : (c.arxiv_id ? `https://arxiv.org/abs/${encodeURIComponent(c.arxiv_id)}` : null));
-        const intents = Array.isArray(c.intents) ? c.intents.join(' / ') : (c.intent || '');
-        const ctxText = Array.isArray(c.contexts) ? c.contexts[0] : (c.context || '');
-        return el('div', { style: { paddingTop: i > 0 ? '5px' : '0', marginTop: i > 0 ? '5px' : '0', borderTop: i > 0 ? '1px solid var(--border)' : 'none' } },
-          el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
-            (c.isInfluential || c.is_influential || c.influential) ? el('span', { class: 'badge badge-warn' }, '关键引用') : null,
-            cUrl
-              ? el('a', { href: cUrl, target: '_blank', rel: 'noopener noreferrer', style: { fontWeight: '500' } }, cTitle)
-              : el('strong', null, cTitle),
-            c.year ? el('span', { class: 'meta-muted num' }, String(c.year)) : null,
-            c.venue ? el('span', { class: 'meta-muted' }, c.venue) : null,
-            intents ? el('span', { class: 'badge' }, intents) : null,
-          ),
-          ctxText ? el('div', { style: { marginTop: '2px', color: 'var(--ink-2)' } }, ctxText) : null,
-        );
-      }),
-      cites.length > 6 ? el('div', { class: 'meta-muted', style: { marginTop: '5px' } }, `另有 ${cites.length - 6} 条引用记录`) : null,
+      isExpanded ? el('div', { class: 'citation-toggle-row is-top' },
+        el('span', { class: 'meta-muted num' }, remainingExpanded > 0
+          ? `已显示 ${visibleCites.length} / ${cites.length} 条引用记录`
+          : `已展开全部 ${cites.length} 条引用记录`),
+        el('button', {
+          type: 'button',
+          class: 'btn btn-secondary btn-xs citation-toggle-btn',
+          'aria-expanded': 'true',
+          'aria-controls': listId,
+          onclick: () => toggleExpanded(true),
+        }, '收起 ▴'),
+      ) : null,
+      el('div', { id: listId },
+        visibleCites.map((c, i) => {
+          const cTitle = c.title || c.citing_title || '未命名施引文献';
+          const cUrl = safeUrl(c.url || c.link) || doiUrl(c.doi) || arxivAbsUrl(c.arxiv_id) || openalexUrl(c.openalex_id);
+          const cDate = c.published ? String(c.published).slice(0, 10) : (c.year ? String(c.year) : '');
+          const intents = Array.isArray(c.intents) ? c.intents.join(' / ') : (c.intent || '');
+          const contexts = Array.isArray(c.contexts)
+            ? c.contexts.filter(Boolean)
+            : [c.context || ''].filter(Boolean);
+          return el('div', { style: { paddingTop: i > 0 ? '5px' : '0', marginTop: i > 0 ? '5px' : '0', borderTop: i > 0 ? '1px solid var(--border)' : 'none' } },
+            el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+              (c.isInfluential || c.is_influential || c.influential) ? el('span', { class: 'badge badge-warn' }, '关键引用') : null,
+              cUrl
+                ? el('a', { href: cUrl, target: '_blank', rel: 'noopener noreferrer', style: { fontWeight: '500' } }, cTitle)
+                : el('strong', null, cTitle),
+              cDate ? el('span', { class: 'meta-muted num' }, cDate) : null,
+              c.venue ? el('span', { class: 'meta-muted' }, c.venue) : null,
+              intents ? el('span', { class: 'badge' }, intents) : null,
+            ),
+            contexts.map((ctxText) => el('div', { style: { marginTop: '2px', color: 'var(--ink-2)' } }, ctxText)),
+          );
+        }),
+      ),
+      hasMoreCites ? el('div', { class: 'citation-toggle-row' },
+        el('div', { class: 'paper-actions-group' },
+          isExpanded && remainingExpanded > 0 ? el('button', {
+            type: 'button',
+            class: 'btn btn-secondary btn-xs citation-toggle-btn',
+            onclick: () => {
+              citeLimits[wp.key] = expandedLimit + WATCH_CITATION_STEP;
+              actions.rerender();
+            },
+          }, `继续加载（还有 ${remainingExpanded} 条）`) : null,
+          isExpanded && remainingExpanded > WATCH_CITATION_STEP && cites.length <= 500 ? el('button', {
+            type: 'button',
+            class: 'btn btn-ghost btn-xs citation-toggle-btn',
+            onclick: () => {
+              citeLimits[wp.key] = cites.length;
+              actions.rerender();
+            },
+          }, '显示全部') : null,
+          el('button', {
+            type: 'button',
+            id: toggleId,
+            class: 'btn btn-secondary btn-xs citation-toggle-btn',
+            'aria-expanded': String(isExpanded),
+            'aria-controls': listId,
+            onclick: () => toggleExpanded(false),
+          }, isExpanded
+            ? `收起引用记录（保留前 ${WATCH_CITATION_PREVIEW_LIMIT} 条） ▴`
+            : `展开其余 ${hiddenCount} 条引用记录（共 ${cites.length} 条） ▾`),
+        ),
+      ) : null,
     ) : null,
   );
 }

@@ -1,5 +1,5 @@
 import {
-  api, el, setChildren, icon, deepClone, dateKey, formatTime, isJobActive, jobKindLabel,
+  api, el, setChildren, icon, deepClone, dateKey, formatTime, isJobActive, jobKindLabel, parseGitRepoLink,
 } from './api.js';
 import { renderPapersView, handlePapersKeydown } from './pages_papers.js';
 import { renderAdhocView, handleAdhocKeydown } from './pages_adhoc.js';
@@ -83,7 +83,13 @@ const state = {
   zoteroFilter: '',
   zoteroCollapsed: new Set(),
   zoteroExcludeOpen: false,
+  zoteroRowsLimit: 80,
   watchlist: null,
+  watchExpandedCitations: new Set(),
+  watchCitationLimits: {},
+  watchPapersLimit: 20,
+  watchAuthorsExpanded: false,
+  watchFilter: '',
   watchAddForm: { advanced: false, quick: '', title: '', doi: '', arxiv_id: '', openalex_id: '' },
   watchAuthorInput: '',
   config: null,
@@ -97,6 +103,8 @@ const state = {
   settingsSubtab: 'secrets',
   updateChannel: readStorage('pr_update_channel', UPDATE_CHANNELS, 'stable'),
   updateCheck: null,
+  changelog: null,
+  changelogExpanded: false,
   updateCheckedAt: 0,
   updateCheckError: '',
   updateApplyError: '',
@@ -105,6 +113,16 @@ const state = {
   configTopicDir: '',
   expandedTopicKeys: new Set(),
   expandedProfileTopics: new Set(),
+  expandedZoteroSeeds: new Set(),
+  expandedProfileLists: new Set(),
+  profileFeedbackLimits: {},
+  profileDirFilter: '',
+  profileQueryFilter: '',
+  opsJobsExpanded: false,
+  runsExpanded: false,
+  runsLimit: 30,
+  evalFailedExpanded: false,
+  wsFilter: '',
   runs: null,
   githubCI: null,
   githubProxy: null,
@@ -157,11 +175,15 @@ const state = {
   },
   adhocSelectedKeys: new Set(),
   adhocExpandedAbstracts: new Set(),
+  adhocHistoryExpanded: false,
+  adhocHistoryFilter: '',
 
   // Interest / Downloads / Maintenance / Ops state
   interestsProfile: null,
   downloadFilter: 'all',
   downloadSubtab: 'queue',
+  jobsLimit: 20,
+  downloadedFilesLimit: 30,
   downloadTargetsDraft: '',
   downloadedFilesQuery: '',
   downloadStats: null,
@@ -831,7 +853,13 @@ function resetWorkspaceScopedState() {
   state.zoteroFilter = '';
   state.zoteroCollapsed = new Set();
   state.zoteroExcludeOpen = false;
+  state.zoteroRowsLimit = 80;
   state.watchlist = null;
+  state.watchExpandedCitations = new Set();
+  state.watchCitationLimits = {};
+  state.watchPapersLimit = 20;
+  state.watchAuthorsExpanded = false;
+  state.watchFilter = '';
   state.watchAddForm = { advanced: false, quick: '', title: '', doi: '', arxiv_id: '', openalex_id: '' };
   state.watchAuthorInput = '';
   state.config = null;
@@ -843,6 +871,19 @@ function resetWorkspaceScopedState() {
   state.configTopicDir = '';
   state.expandedTopicKeys = new Set();
   state.expandedProfileTopics = new Set();
+  state.expandedZoteroSeeds = new Set();
+  state.expandedProfileLists = new Set();
+  state.profileFeedbackLimits = {};
+  state.profileDirFilter = '';
+  state.profileQueryFilter = '';
+  state.opsJobsExpanded = false;
+  state.runsExpanded = false;
+  state.runsLimit = 30;
+  state.evalFailedExpanded = false;
+  state.jobsLimit = 20;
+  state.downloadedFilesLimit = 30;
+  state.adhocHistoryExpanded = false;
+  state.adhocHistoryFilter = '';
   state.runs = null;
   state.githubCI = null;
   state.githubProxy = null;
@@ -1283,52 +1324,88 @@ function openWorkspaceModal(preservedDraft = null) {
     init: true,
   };
 
+  const modeInfo = (mode) => {
+    if (mode === 'hybrid') return { label: '本地 + 云端协同', cls: 'badge-accent' };
+    if (mode === 'cloud') return { label: '云端同步', cls: 'badge-accent' };
+    return { label: '纯本地', cls: '' };
+  };
+  const wsFilter = (state.wsModalFilter || '').trim().toLowerCase();
+  const visibleList = wsFilter
+    ? list.filter((w) => [w.name, w.id, w.config_path, w.description, w.remote_url].filter(Boolean).join(' ').toLowerCase().includes(wsFilter))
+    : list;
+
   const listContainer = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '14px' } },
-    ...(list.length ? list.map((w) => el('div', {
-      style: {
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: '10px',
-        padding: '9px 12px',
-        border: `1px solid ${w.is_active ? 'var(--accent-border)' : 'var(--border)'}`,
-        borderRadius: 'var(--radius-md)',
-        background: w.is_active ? 'var(--accent-soft)' : 'var(--surface-hover)',
+    list.length > 6 ? el('input', {
+      type: 'search',
+      class: 'input input-sm',
+      placeholder: '搜索工作区名称、路径或仓库…',
+      value: state.wsModalFilter || '',
+      oninput: (e) => {
+        if (e.isComposing) return;
+        state.wsModalFilter = e.target.value;
+        openWorkspaceModal(draft);
       },
-    },
-      el('div', { style: { minWidth: '0', flex: '1' } },
-        el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
-          el('strong', { style: { fontSize: '13px' } }, w.name || w.id),
-          el('span', { class: `badge ${w.mode === 'hybrid' ? 'badge-accent' : ''}` }, w.mode === 'hybrid' ? '云端协同' : '纯本地'),
-          w.is_active ? el('span', { class: 'badge badge-ok' }, '当前') : null,
+      oncompositionend: (e) => {
+        state.wsModalFilter = e.target.value;
+        openWorkspaceModal(draft);
+      },
+    }) : null,
+    ...(visibleList.length ? visibleList.map((w) => {
+      const m = modeInfo(w.mode);
+      const repoLink = parseGitRepoLink(w.remote_url);
+      return el('div', {
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '10px',
+          padding: '9px 12px',
+          border: `1px solid ${w.is_active ? 'var(--accent-border)' : 'var(--border)'}`,
+          borderRadius: 'var(--radius-md)',
+          background: w.is_active ? 'var(--accent-soft)' : 'var(--surface-hover)',
+        },
+      },
+        el('div', { style: { minWidth: '0', flex: '1' } },
+          el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+            el('strong', { style: { fontSize: '13px' } }, w.name || w.id),
+            el('span', { class: `badge ${m.cls}` }, m.label),
+            w.is_active ? el('span', { class: 'badge badge-ok' }, '当前') : null,
+            repoLink ? el('a', {
+              href: repoLink.url,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              class: 'meta-muted',
+              style: { fontSize: '11.5px' },
+            }, `${repoLink.label} ↗`) : null,
+          ),
+          el('div', { class: 'mono meta-muted', style: { fontSize: '11.5px', marginTop: '2px', overflowWrap: 'anywhere' } }, w.config_path),
         ),
-        el('div', { class: 'mono meta-muted', style: { fontSize: '11.5px', marginTop: '2px', overflowWrap: 'anywhere' } }, w.config_path),
-      ),
-      el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexShrink: '0' } },
-        !w.is_active ? el('button', {
-          type: 'button',
-          class: 'btn btn-secondary btn-xs',
-          onclick: async () => {
-            closeModal();
-            await switchWorkspace(w.id);
-          },
-        }, '切换') : null,
-        !w.is_active ? el('button', {
-          type: 'button',
-          class: 'btn btn-danger btn-xs',
-          onclick: async () => {
-            try {
-              await api.deleteWorkspace(w.id);
-              await loadWorkspaces(true);
-              toast(`已移除工作区：${w.name}`, 'ok');
-              openWorkspaceModal(draft);
-            } catch (err) {
-              toast(`移除失败：${err.message}`, 'err');
-            }
-          },
-        }, '移除') : null,
-      ),
-    )) : [el('p', { class: 'meta-muted' }, '暂无工作区记录')]),
+        el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexShrink: '0' } },
+          !w.is_active ? el('button', {
+            type: 'button',
+            class: 'btn btn-secondary btn-xs',
+            onclick: async () => {
+              closeModal();
+              await switchWorkspace(w.id);
+            },
+          }, '切换') : null,
+          !w.is_active ? el('button', {
+            type: 'button',
+            class: 'btn btn-danger btn-xs',
+            onclick: async () => {
+              try {
+                await api.deleteWorkspace(w.id);
+                await loadWorkspaces(true);
+                toast(`已移除工作区：${w.name}`, 'ok');
+                openWorkspaceModal(draft);
+              } catch (err) {
+                toast(`移除失败：${err.message}`, 'err');
+              }
+            },
+          }, '移除') : null,
+        ),
+      );
+    }) : [el('p', { class: 'meta-muted' }, list.length ? '没有匹配的工作区' : '暂无工作区记录')]),
   );
 
   const submitBtn = el('button', { type: 'button', class: 'btn btn-primary btn-sm' }, '创建工作区');
@@ -1353,7 +1430,8 @@ function openWorkspaceModal(preservedDraft = null) {
           onchange: (e) => { draft.mode = e.target.value; },
         },
           el('option', { value: 'local' }, '纯本地'),
-          el('option', { value: 'hybrid' }, '云端协同'),
+          el('option', { value: 'hybrid' }, '本地 + 云端协同'),
+          el('option', { value: 'cloud' }, '云端同步'),
         ),
       ),
     ),
@@ -1559,6 +1637,20 @@ function ensurePolling() {
 
 // ---------- Global Git Actions ----------
 
+async function loadChangelog(force = false) {
+  if (!force && (state.loading.changelog || state.changelog !== null)) return;
+  state.loading.changelog = true;
+  try {
+    const res = await api.getChangelog();
+    state.changelog = Array.isArray(res?.entries) ? res.entries : [];
+  } catch {
+    if (state.changelog === null) state.changelog = [];
+  } finally {
+    state.loading.changelog = false;
+    if (state.tab === 'settings' && state.settingsSubtab === 'updates') rerender(true);
+  }
+}
+
 async function checkForUpdate(force = false) {
   if (!force && (state.loading.updateCheck || Date.now() - state.updateCheckedAt < UPDATE_CHECK_INTERVAL)) return;
   const request = ++state.updateRequest;
@@ -1567,7 +1659,12 @@ async function checkForUpdate(force = false) {
   rerender(!force);
   try {
     const result = await api.checkUpdate(state.updateChannel);
-    if (request === state.updateRequest) state.updateCheck = result;
+    if (request === state.updateRequest) {
+      state.updateCheck = result;
+      if (Array.isArray(result?.changelog) && result.changelog.length > 0) {
+        state.changelog = result.changelog;
+      }
+    }
   } catch (err) {
     if (request === state.updateRequest) {
       state.updateCheck = null;
@@ -1700,6 +1797,10 @@ function navigate(tab, updateHash = true) {
     if (!state.githubAccounts) loadGitHubAccounts();
     if (!state.maintenanceStats) loadMaintenanceStats();
     if (!state.workspaces) loadWorkspaces();
+    if (state.settingsSubtab === 'updates') {
+      checkForUpdate();
+      loadChangelog();
+    }
     loadPreferences();
   }
 }
@@ -1743,6 +1844,7 @@ const actions = {
   loadSecrets,
   loadEvalCases,
   checkForUpdate,
+  loadChangelog,
   setUpdateChannel,
   applyUpdate,
   retryUpdateDependencies,

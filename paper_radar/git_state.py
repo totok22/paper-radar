@@ -6,7 +6,7 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from .store import read_legacy
 from .state import STATE_FILES, atomic_write, file_lock, format_state, merge_state, parse_state
@@ -19,6 +19,20 @@ WORKFLOW = ".github/workflows/daily.yml"
 
 class GitError(RuntimeError):
     pass
+
+
+def sanitize_remote_url(raw: str) -> str:
+    """Strip embedded credentials from a remote URL while keeping host and path."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if "://" in text:
+        parts = urlsplit(text)
+        host = parts.hostname or ""
+        if parts.port:
+            host = f"{host}:{parts.port}"
+        return urlunsplit((parts.scheme, host, parts.path, "", ""))
+    return text
 
 
 def proxy_setting(mode: str, address: str = "") -> dict:
@@ -81,8 +95,11 @@ class GitState:
         branch = self.output("branch", "--show-current", check=False)
         remote, peer = self.upstream() if branch else ("", "")
         counts = self.output("rev-list", "--left-right", "--count", f"HEAD...{remote}/{peer}", check=False).split()
+        remote_name = remote or "origin"
+        remote_url = sanitize_remote_url(self.output("remote", "get-url", remote_name, check=False))
         return {"branch": branch, "dirty": bool(self.output("status", "--porcelain", check=False)),
                 "sync_branch": f"{remote}/{peer}" if peer else None,
+                "remote_url": remote_url or None,
                 "ahead": int(counts[0]) if counts else None, "behind": int(counts[1]) if counts else None}
 
     def upstream(self, branch=None):

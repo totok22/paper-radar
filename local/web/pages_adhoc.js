@@ -1,9 +1,9 @@
 import {
-  api, el, setChildren, icon, formatTime, triggerBlobDownload, copyText,
+  api, el, setChildren, icon, safeUrl, formatTime, triggerBlobDownload, copyText,
   isJobActive, jobStatusInfo,
   displayScore, scoreClass, paperPrimaryLink, paperPdfUrl,
-  formatAuthorsShort, isInWatchlist, extractSubScores, renderCitationContext,
-  formatRisLocal, formatBibtexLocal, formatGbt7714Local,
+  parseAuthors, formatAuthorsShort, getAccessButtons, isInWatchlist, extractSubScores, renderCitationContext,
+  formatRisLocal, formatBibtexLocal, formatGbt7714Local, doiUrl, arxivAbsUrl, openalexUrl, chunkArray,
 } from './api.js';
 
 const PRESETS = [
@@ -498,62 +498,102 @@ export function renderAdhocView(root, ctx) {
   );
 
   // History Rail (LEFT narrow column 248px)
+  const ADHOC_HISTORY_PREVIEW_LIMIT = 12;
+  const hq = (state.adhocHistoryFilter || '').trim().toLowerCase();
+  const filteredHistory = hq
+    ? adhocList.filter((item) => [item.title, item.id].filter(Boolean).join(' ').toLowerCase().includes(hq))
+    : adhocList;
+  const hasMoreHistory = filteredHistory.length > ADHOC_HISTORY_PREVIEW_LIMIT;
+  const historyExpanded = hasMoreHistory && Boolean(state.adhocHistoryExpanded);
+  const shownHistory = historyExpanded ? filteredHistory : filteredHistory.slice(0, ADHOC_HISTORY_PREVIEW_LIMIT);
+
   const historyRail = el('section', { class: 'panel', style: { padding: '12px 14px', marginTop: '0' }, 'aria-label': '历史检索' },
     el('div', { class: 'panel-head', style: { marginBottom: '8px' } },
       el('h2', { class: 'panel-title', style: { fontSize: '13.5px' } }, '历史记录'),
-      el('span', { class: 'meta-muted num' }, `${adhocList.length}`),
+      el('span', { class: 'meta-muted num' }, hq ? `${filteredHistory.length} / ${adhocList.length}` : `${adhocList.length}`),
     ),
+    adhocList.length > 6 ? el('input', {
+      type: 'search',
+      class: 'input input-sm',
+      style: { marginBottom: '8px' },
+      placeholder: '筛选历史检索…',
+      value: state.adhocHistoryFilter || '',
+      oninput: (e) => {
+        if (e.isComposing) return;
+        state.adhocHistoryFilter = e.target.value;
+        actions.rerender();
+      },
+      oncompositionend: (e) => {
+        state.adhocHistoryFilter = e.target.value;
+        actions.rerender();
+      },
+    }) : null,
     state.errors?.adhocList ? el('div', { class: 'banner banner-err', style: { marginBottom: '8px', padding: '7px 9px' } },
       el('span', null, `加载失败：${state.errors.adhocList}`),
       el('button', { type: 'button', class: 'btn btn-secondary btn-xs', onclick: () => actions.loadAdhocList(true) }, '重试'),
     ) : null,
     state.loading?.adhocList && !adhocList.length
       ? el('p', { class: 'meta-muted', style: { margin: '0' } }, '加载历史记录…')
-      : adhocList.length === 0 && !state.errors?.adhocList
-        ? el('p', { class: 'meta-muted', style: { margin: '8px 0' } }, '暂无历史记录')
-        : el('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
-            adhocList.map((item) => {
-              const active = state.adhocActiveId === item.id;
-              const count = item.paper_count ?? item.stats?.selected ?? 0;
-              return el('div', {
-                class: `adhoc-history-item${active ? ' is-active' : ''}`,
-                role: 'button',
-                tabindex: '0',
-                onclick: (e) => {
-                  if (e.target.closest('button')) return;
-                  state.adhocActiveId = item.id;
-                  state.adhocSelectedKeys.clear();
-                  actions.loadAdhocDetail?.(item.id);
-                },
-                onkeydown: (e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
+      : filteredHistory.length === 0 && !state.errors?.adhocList
+        ? el('p', { class: 'meta-muted', style: { margin: '8px 0' } }, adhocList.length ? '没有匹配的历史记录' : '暂无历史记录')
+        : el('div', null,
+            el('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+              shownHistory.map((item) => {
+                const active = state.adhocActiveId === item.id;
+                const count = item.paper_count ?? item.stats?.selected ?? 0;
+                return el('div', {
+                  class: `adhoc-history-item${active ? ' is-active' : ''}`,
+                  role: 'button',
+                  tabindex: '0',
+                  onclick: (e) => {
+                    if (e.target.closest('button')) return;
                     state.adhocActiveId = item.id;
                     state.adhocSelectedKeys.clear();
                     actions.loadAdhocDetail?.(item.id);
-                  }
+                  },
+                  onkeydown: (e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      state.adhocActiveId = item.id;
+                      state.adhocSelectedKeys.clear();
+                      actions.loadAdhocDetail?.(item.id);
+                    }
+                  },
                 },
-              },
-                el('div', { style: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '6px' } },
-                  el('div', { style: { fontWeight: active ? '600' : '500', fontSize: '13px', lineHeight: '1.38', overflowWrap: 'anywhere' } },
-                    item.title || item.id,
+                  el('div', { style: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '6px' } },
+                    el('div', { style: { fontWeight: active ? '600' : '500', fontSize: '13px', lineHeight: '1.38', overflowWrap: 'anywhere' } },
+                      item.title || item.id,
+                    ),
+                    el('button', {
+                      type: 'button',
+                      class: 'btn btn-ghost btn-xs btn-icon-xs',
+                      'aria-label': `删除 ${item.title || item.id}`,
+                      title: '删除记录',
+                      onclick: (e) => {
+                        e.stopPropagation();
+                        handleDeleteAdhoc(item.id, ctx);
+                      },
+                    }, icon('x', 12)),
                   ),
-                  el('button', {
-                    type: 'button',
-                    class: 'btn btn-ghost btn-xs btn-icon-xs',
-                    'aria-label': `删除 ${item.title || item.id}`,
-                    title: '删除记录',
-                    onclick: (e) => {
-                      e.stopPropagation();
-                      handleDeleteAdhoc(item.id, ctx);
-                    },
-                  }, icon('x', 12)),
-                ),
-                el('div', { class: 'meta-muted num', style: { fontSize: '11.5px' } },
-                  `${count} 篇 · ${formatTime(item.created_at)}`,
-                ),
-              );
-            }),
+                  el('div', { class: 'meta-muted num', style: { fontSize: '11.5px' } },
+                    `${count} 篇 · ${formatTime(item.created_at)}`,
+                  ),
+                );
+              }),
+            ),
+            hasMoreHistory ? el('div', { class: 'citation-toggle-row' },
+              el('button', {
+                type: 'button',
+                class: 'btn btn-secondary btn-xs citation-toggle-btn',
+                'aria-expanded': String(historyExpanded),
+                onclick: () => {
+                  state.adhocHistoryExpanded = !state.adhocHistoryExpanded;
+                  actions.rerender();
+                },
+              }, historyExpanded
+                ? `收起历史（保留最近 ${ADHOC_HISTORY_PREVIEW_LIMIT} 条） ▴`
+                : `展开其余 ${filteredHistory.length - ADHOC_HISTORY_PREVIEW_LIMIT} 条（共 ${filteredHistory.length} 条） ▾`),
+            ) : null,
           ),
   );
 
@@ -720,11 +760,20 @@ function renderAdhocPaperRow(p, allKeys, searchId, inboxPaper, ctx) {
   const pdfUrl = paperPdfUrl(p);
   const downloaded = Boolean(inboxPaper?.downloaded || p.downloaded);
   const watched = isInWatchlist(p, state.watchlist);
+  const authors = parseAuthors(p.authors);
   const authorsText = formatAuthorsShort(p.authors, 4);
+  const rigorList = Array.isArray(signals.rigor_hits) ? signals.rigor_hits : [];
   const subs = extractSubScores(llm);
   const cites = signals.citation_count ?? signals.citations;
   const citationNode = renderCitationContext(p.payload?.citation_context);
+  const pubUrl = safeUrl(p.payload?.publisher_url) || doiUrl(p.doi);
+  const codeUrl = safeUrl(p.payload?.code_url);
+  const oaWorkUrl = openalexUrl(p.openalex_id);
+  const accessBtns = getAccessButtons(p);
   const idLabel = p.arxiv_id ? `arXiv:${p.arxiv_id}` : (p.doi ? `DOI:${p.doi}` : '');
+  const canExpand = Boolean(
+    p.abstract || citationNode || authors.length > 4 || rigorList.length > 3 || pubUrl || p.arxiv_id || oaWorkUrl || codeUrl || accessBtns.length,
+  );
 
   return el('article', {
     class: `paper-row is-comfortable${isSelected ? ' is-selected' : ''}`,
@@ -735,7 +784,7 @@ function renderAdhocPaperRow(p, allKeys, searchId, inboxPaper, ctx) {
     onclick: (e) => {
       if (e.target.closest('input, button, a, select, textarea, label')) return;
       if (window.getSelection()?.toString()) return;
-      if (p.abstract) {
+      if (canExpand) {
         if (isExpanded) state.adhocExpandedAbstracts.delete(p.key);
         else state.adhocExpandedAbstracts.add(p.key);
         actions.rerender();
@@ -811,8 +860,11 @@ function renderAdhocPaperRow(p, allKeys, searchId, inboxPaper, ctx) {
           authorsText ? el('span', null, authorsText) : null,
           p.published ? el('span', null, p.published) : null,
           cites != null ? el('span', { class: 'sig-tag num' }, `引用 ${cites}`) : null,
-          Array.isArray(signals.rigor_hits) && signals.rigor_hits.length
-            ? el('span', { class: 'sig-tag' }, `基准 ${signals.rigor_hits.slice(0, 3).join('/')}`)
+          rigorList.length
+            ? el('span', {
+                class: 'sig-tag',
+                title: rigorList.length > 3 ? rigorList.join(' / ') : undefined,
+              }, `基准 ${rigorList.slice(0, 3).join('/')}${rigorList.length > 3 ? ` +${rigorList.length - 3}` : ''}`)
             : null,
           idLabel ? el('button', {
             type: 'button',
@@ -825,7 +877,7 @@ function renderAdhocPaperRow(p, allKeys, searchId, inboxPaper, ctx) {
               actions.toast(ok ? `已复制：${val}` : '复制失败', ok ? 'ok' : 'warn');
             },
           }, idLabel) : null,
-          p.abstract ? el('button', {
+          canExpand ? el('button', {
             type: 'button',
             class: 'id-chip',
             style: { fontFamily: 'var(--font-sans)' },
@@ -835,7 +887,7 @@ function renderAdhocPaperRow(p, allKeys, searchId, inboxPaper, ctx) {
               else state.adhocExpandedAbstracts.add(p.key);
               actions.rerender();
             },
-          }, isExpanded ? '收起摘要 ▴' : '原文摘要 ▾') : null,
+          }, isExpanded ? '收起详情 ▴' : (p.abstract ? '原文摘要与详情 ▾' : '作者与外链 ▾')) : null,
         ),
       ),
 
@@ -886,9 +938,53 @@ function renderAdhocPaperRow(p, allKeys, searchId, inboxPaper, ctx) {
       ),
     ),
 
-    (isExpanded && (p.abstract || citationNode)) ? el('div', { class: 'paper-inline-expand' },
+    (isExpanded && canExpand) ? el('div', { class: 'paper-inline-expand' },
+      authors.length > 0 ? el('div', { class: 'meta-muted', style: { fontSize: '12px' } },
+        `作者：${authors.join(', ')}`,
+      ) : null,
+      rigorList.length > 0 ? el('div', { class: 'meta-muted', style: { fontSize: '12px' } },
+        `基准命中：${rigorList.join(' / ')}`,
+      ) : null,
       p.abstract ? el('p', { class: 'paper-abstract' }, p.abstract) : null,
       citationNode,
+      (pubUrl || p.arxiv_id || oaWorkUrl || codeUrl || pdfUrl || accessBtns.length) ? el('div', { class: 'paper-actions-group' },
+        pdfUrl ? el('a', {
+          class: 'btn btn-secondary btn-xs',
+          href: pdfUrl,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+        }, 'OA 直链 ↗') : null,
+        pubUrl ? el('a', {
+          class: 'btn btn-secondary btn-xs',
+          href: pubUrl,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+        }, '出版商 / DOI ↗') : null,
+        ...accessBtns.map((b) => el('a', {
+          class: 'btn btn-secondary btn-xs',
+          href: b.url,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+        }, `${b.label} ↗`)),
+        p.arxiv_id ? el('a', {
+          class: 'btn btn-ghost btn-xs',
+          href: arxivAbsUrl(p.arxiv_id),
+          target: '_blank',
+          rel: 'noopener noreferrer',
+        }, `arXiv:${p.arxiv_id} ↗`) : null,
+        oaWorkUrl ? el('a', {
+          class: 'btn btn-ghost btn-xs',
+          href: oaWorkUrl,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+        }, `OpenAlex:${p.openalex_id} ↗`) : null,
+        codeUrl ? el('a', {
+          class: 'btn btn-ghost btn-xs',
+          href: codeUrl,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+        }, '代码 ↗') : null,
+      ) : null,
     ) : null,
   );
 }
@@ -968,9 +1064,13 @@ async function handleDeleteAdhoc(id, ctx) {
 async function handleAdhocToInbox(searchId, keys, ctx) {
   if (!keys || !keys.length) return;
   try {
-    const res = await api.postAdhocToInbox(searchId, keys);
+    let added = 0;
+    for (const batch of chunkArray(keys, 200)) {
+      const res = await api.postAdhocToInbox(searchId, batch);
+      added += res.added ?? batch.length;
+    }
     await ctx.actions.loadPapers(true, true);
-    ctx.actions.toast(`已加入收件箱（${res.added ?? keys.length} 篇）`, 'ok');
+    ctx.actions.toast(`已加入收件箱（${added} 篇）`, 'ok');
   } catch (err) {
     ctx.actions.toast(`加入收件箱失败：${err.message}`, 'err');
   }
@@ -1069,15 +1169,19 @@ async function handleAdhocSingleFetch(p, ctx) {
 }
 
 async function handleAdhocBatchFetch(papers, keys, ctx) {
+  const targets = Array.from(new Set(keys)).filter(Boolean).slice(0, 100);
+  if (keys.length > 100) {
+    ctx.actions.toast(`单次最多提交 100 篇下载任务，已先提交前 100 篇（共选 ${keys.length} 篇）`, 'warn');
+  }
   try {
-    const payload = keys.length === 1
-      ? { paper: papers.find((p) => p.key === keys[0]) || { key: keys[0] } }
-      : { keys };
+    const payload = targets.length === 1
+      ? { paper: papers.find((p) => p.key === targets[0]) || { key: targets[0] } }
+      : { keys: targets };
     const res = await api.postFetch(payload);
     const jobs = Array.isArray(res.jobs) ? res.jobs : (res.id ? [res] : []);
     ctx.actions.trackJobs(jobs);
     ctx.actions.toast(
-      `已提交 ${keys.length} 篇下载任务`,
+      `已提交 ${targets.length} 篇下载任务`,
       'ok',
       { label: '查看队列', onClick: () => ctx.actions.navigate('downloads') },
     );

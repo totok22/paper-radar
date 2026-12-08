@@ -30,7 +30,7 @@ class Jobs:
 
     def _save(self):
         ordered = sorted(self.rows.values(), key=lambda row: (row["status"] in ACTIVE, row["created_at"]), reverse=True)
-        self.rows = {r["id"]: r for r in ordered[:150]}
+        self.rows = {r["id"]: r for r in ordered[:300]}
         atomic_write(self.path, format_state(self.path.name, self.rows))
 
     def list(self):

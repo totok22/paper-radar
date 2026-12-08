@@ -1,6 +1,7 @@
 """Persist a registry of local Paper Radar configuration files."""
 from __future__ import annotations
 
+import configparser
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+from paper_radar.git_state import sanitize_remote_url
 from paper_radar.state import atomic_write, file_lock
 from scripts.init_workspace import init_workspace
 
@@ -111,12 +113,36 @@ class WorkspaceRegistry:
                 return entry
         raise ValueError(f"未找到工作区：{workspace_id}")
 
+    @staticmethod
+    def _git_remote_url(root: Path) -> str | None:
+        cfg_path = root / ".git" / "config"
+        if not cfg_path.is_file():
+            return None
+        parser = configparser.ConfigParser()
+        try:
+            parser.read(cfg_path, encoding="utf-8")
+        except (configparser.Error, OSError, UnicodeDecodeError):
+            return None
+        for section in ('remote "origin"', 'remote "upstream"'):
+            if parser.has_option(section, "url"):
+                cleaned = sanitize_remote_url(parser.get(section, "url"))
+                if cleaned:
+                    return cleaned
+        for section in parser.sections():
+            if section.startswith('remote "') and parser.has_option(section, "url"):
+                cleaned = sanitize_remote_url(parser.get(section, "url"))
+                if cleaned:
+                    return cleaned
+        return None
+
     def _metadata(self, entry: dict) -> dict:
         path = Path(entry["config_path"])
+        has_git = (path.parent / ".git").exists()
         return {
             **entry,
             "exists": path.is_file(),
-            "has_git": (path.parent / ".git").exists(),
+            "has_git": has_git,
+            "remote_url": self._git_remote_url(path.parent) if has_git else None,
             "is_active": path == self.current_config_path,
         }
 

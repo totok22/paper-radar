@@ -1,8 +1,8 @@
 import {
-  api, el, deepClone, formatTime, isJobActive, jobKindLabel,
+  api, el, setChildren, icon, deepClone, dateKey, formatTime, isJobActive, jobKindLabel,
 } from './api.js';
-import { renderPapersView } from './pages_papers.js';
-import { renderAdhocView } from './pages_adhoc.js';
+import { renderPapersView, handlePapersKeydown } from './pages_papers.js';
+import { renderAdhocView, handleAdhocKeydown } from './pages_adhoc.js';
 import { renderDownloadsView, renderZoteroView, renderWatchlistView } from './pages_workspace.js';
 import { renderConfigView, renderSettingsView, renderOpsView } from './pages_admin.js';
 
@@ -19,20 +19,18 @@ const TAB_LABELS = {
   settings: '系统设置',
 };
 
-function readStoredDensity() {
+function readStorage(key, validValues, fallback) {
   try {
-    const val = localStorage.getItem('pr_inbox_density');
-    return val === 'compact' || val === 'comfortable' ? val : 'comfortable';
+    const val = localStorage.getItem(key);
+    return validValues.includes(val) ? val : fallback;
   } catch {
-    return 'comfortable';
+    return fallback;
   }
 }
 
-function writeStoredDensity(val) {
+function writeStorage(key, val) {
   try {
-    if (val === 'compact' || val === 'comfortable') {
-      localStorage.setItem('pr_inbox_density', val);
-    }
+    localStorage.setItem(key, String(val));
   } catch {
     // ignore storage failures
   }
@@ -43,11 +41,14 @@ const state = {
   overview: null,
   workspaces: null,
   preferences: {
-    inbox_density: readStoredDensity(),
+    inbox_density: readStorage('pr_inbox_density', ['compact', 'comfortable'], 'comfortable'),
     actor_name: '',
     feedback_scope: 'shared',
     default_notify: 'auto',
   },
+  inboxDetailMode: readStorage('pr_inbox_detail_mode', ['inline', 'drawer'], 'inline'),
+  sidebarCollapsed: readStorage('pr_sidebar_collapsed', ['0', '1'], '0') === '1',
+
   papers: [],
   jobs: [],
   zotero: null,
@@ -56,6 +57,7 @@ const state = {
   zoteroSyncing: false,
   zoteroFilter: '',
   zoteroCollapsed: new Set(),
+  zoteroExcludeOpen: false,
   watchlist: null,
   watchAddForm: { advanced: false, quick: '', title: '', doi: '', arxiv_id: '', openalex_id: '' },
   watchAuthorInput: '',
@@ -70,10 +72,11 @@ const state = {
   settingsSubtab: 'secrets',
   configTopicDir: '',
   expandedTopicKeys: new Set(),
+  expandedProfileTopics: new Set(),
   runs: null,
   githubCI: null,
   githubProxy: null,
-  githubCron: null,
+  githubLoadedOnce: false,
   githubAccounts: null,
   secrets: null,
   secretsDraft: {},
@@ -97,16 +100,17 @@ const state = {
   },
   selectedKeys: new Set(),
   activePaperKey: null,
+  focusedPaperKey: null,
   lastCheckedPaperKey: null,
+  confirmDedupKey: null,
   paperLimit: 50,
-  filtersOpen: !window.matchMedia('(max-width: 960px)').matches,
   expandedPapers: new Set(),
-  expandAllAbstracts: false,
 
   // Ad-hoc search state
   adhocList: null,
   adhocActiveId: null,
   adhocActive: null,
+  adhocFocusedKey: null,
   adhocForm: {
     goal: '',
     queries: '',
@@ -120,17 +124,19 @@ const state = {
     use_llm: true,
   },
   adhocSelectedKeys: new Set(),
+  adhocExpandedAbstracts: new Set(),
 
   // Interest / Downloads / Maintenance / Ops state
   interestsProfile: null,
   downloadFilter: 'all',
+  downloadSubtab: 'queue',
   downloadTargetsDraft: '',
+  downloadedFilesQuery: '',
   downloadStats: null,
-  downloadProviders: null,
   maintenanceStats: null,
   expandedJobLogs: new Set(),
   opsRunDays: '',
-  opsNotifyMode: 'auto',
+  opsNotifyMode: '',
 
   // UI & Async flags
   sidebarOpen: false,
@@ -140,6 +146,7 @@ const state = {
   pollTimer: null,
 };
 
+const appShell = document.getElementById('app-shell');
 const viewRoot = document.getElementById('view-root');
 const overviewStrip = document.getElementById('overview-strip');
 const globalBanner = document.getElementById('global-banner');
@@ -149,8 +156,10 @@ const modalTitle = document.getElementById('modal-title');
 const modalBody = document.getElementById('modal-body');
 const modalFooter = document.getElementById('modal-footer');
 const modalCloseBtn = document.getElementById('modal-close');
+const contextMenuRoot = document.getElementById('context-menu-root');
 const btnGlobalJobs = document.getElementById('btn-global-jobs');
 const btnGlobalJobsText = document.getElementById('btn-global-jobs-text');
+const btnShortcutsHelp = document.getElementById('btn-shortcuts-help');
 const btnGlobalPull = document.getElementById('btn-global-pull');
 const btnGlobalSync = document.getElementById('btn-global-sync');
 const sidebarEl = document.getElementById('sidebar');
@@ -160,6 +169,13 @@ const sidebarModeTag = document.getElementById('sidebar-mode-tag');
 const workspaceSelect = document.getElementById('workspace-select');
 const btnWorkspaceAdd = document.getElementById('btn-workspace-add');
 const topbarTitle = document.getElementById('topbar-title');
+const topbarMeta = document.getElementById('topbar-meta');
+
+let contextMenuTriggerEl = null;
+
+function isNarrowViewport() {
+  return window.matchMedia('(max-width: 960px)').matches;
+}
 
 function toast(message, kind = 'info', action = null) {
   const cls = kind === 'ok' ? 'toast toast-ok' : kind === 'err' ? 'toast toast-err' : kind === 'warn' ? 'toast toast-warn' : 'toast';
@@ -178,43 +194,210 @@ function toast(message, kind = 'info', action = null) {
     el('button', { type: 'button', class: 'toast-close', 'aria-label': '关闭提示', onclick: dismiss }, '×'),
   );
   toastRegion.appendChild(node);
-  setTimeout(dismiss, kind === 'err' ? 7500 : 4500);
+  setTimeout(dismiss, kind === 'err' ? 7500 : 4200);
 }
 
 function openModal(title, bodyNode, footerButtons = []) {
+  closeContextMenu();
   modalTitle.textContent = title;
-  modalBody.replaceChildren(bodyNode);
+  setChildren(modalBody, bodyNode);
   if (footerButtons.length) {
     modalFooter.classList.remove('hidden');
-    modalFooter.replaceChildren(...footerButtons, el('button', {
+    setChildren(modalFooter, ...footerButtons, el('button', {
       type: 'button',
       class: 'btn btn-secondary btn-sm',
       onclick: closeModal,
     }, '关闭'));
   } else {
     modalFooter.classList.add('hidden');
-    modalFooter.replaceChildren();
+    setChildren(modalFooter);
   }
   if (!modalBackdrop.open) modalBackdrop.showModal();
 }
 
 function closeModal() {
   if (modalBackdrop.open) modalBackdrop.close();
-  modalBody.replaceChildren();
-  modalFooter.replaceChildren();
+  setChildren(modalBody);
+  setChildren(modalFooter);
+}
+
+/* ---------- Floating Right-Click Context Menu ---------- */
+
+function closeContextMenu(restoreFocus = false) {
+  if (!contextMenuRoot || contextMenuRoot.classList.contains('hidden')) return;
+  contextMenuRoot.classList.add('hidden');
+  setChildren(contextMenuRoot);
+  const trigger = contextMenuTriggerEl;
+  contextMenuTriggerEl = null;
+  if (restoreFocus && trigger && trigger.isConnected && typeof trigger.focus === 'function') {
+    trigger.focus({ preventScroll: true });
+  }
+}
+
+function openContextMenu(posOrEvent, items, triggerEl = null) {
+  if (!contextMenuRoot || !Array.isArray(items) || !items.length) return;
+  let x = 0;
+  let y = 0;
+  if (posOrEvent && typeof posOrEvent.preventDefault === 'function') {
+    posOrEvent.preventDefault();
+    posOrEvent.stopPropagation();
+    if (posOrEvent.clientX || posOrEvent.clientY) {
+      x = posOrEvent.clientX;
+      y = posOrEvent.clientY;
+    } else if (posOrEvent.currentTarget instanceof Element) {
+      const r = posOrEvent.currentTarget.getBoundingClientRect();
+      x = r.right - 8;
+      y = r.bottom + 4;
+    }
+  } else if (posOrEvent && typeof posOrEvent === 'object') {
+    x = Number(posOrEvent.x) || 0;
+    y = Number(posOrEvent.y) || 0;
+  }
+
+  contextMenuTriggerEl = triggerEl || (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+
+  const nodes = [];
+  for (const item of items) {
+    if (!item) continue;
+    if (item.separator) {
+      if (nodes.length > 0 && !nodes[nodes.length - 1].classList.contains('ctx-menu-sep')) {
+        nodes.push(el('div', { class: 'ctx-menu-sep', role: 'separator' }));
+      }
+      continue;
+    }
+    const btn = el('button', {
+      type: 'button',
+      role: 'menuitem',
+      class: `ctx-menu-item${item.danger ? ' is-danger' : ''}`,
+      disabled: Boolean(item.disabled),
+      onclick: (e) => {
+        e.stopPropagation();
+        closeContextMenu(false);
+        if (typeof item.onClick === 'function') item.onClick();
+      },
+    },
+      el('span', { class: 'ctx-menu-label' },
+        item.icon ? icon(item.icon, 13) : null,
+        el('span', null, item.label),
+      ),
+      item.hint ? el('span', { class: 'ctx-menu-hint' }, item.hint) : null,
+    );
+    nodes.push(btn);
+  }
+  if (nodes.length && nodes[nodes.length - 1].classList.contains('ctx-menu-sep')) {
+    nodes.pop();
+  }
+  if (!nodes.length) return;
+
+  setChildren(contextMenuRoot, nodes);
+  contextMenuRoot.style.left = '0px';
+  contextMenuRoot.style.top = '0px';
+  contextMenuRoot.classList.remove('hidden');
+
+  const rect = contextMenuRoot.getBoundingClientRect();
+  const maxX = Math.max(8, window.innerWidth - rect.width - 8);
+  const maxY = Math.max(8, window.innerHeight - rect.height - 8);
+  contextMenuRoot.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
+  contextMenuRoot.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
+
+  const firstItem = contextMenuRoot.querySelector('.ctx-menu-item:not(:disabled)');
+  if (firstItem) firstItem.focus({ preventScroll: true });
+}
+
+/* ---------- Sidebar State (Desktop Collapse + Mobile Drawer) ---------- */
+
+function syncSidebarAttrs() {
+  const narrow = isNarrowViewport();
+  if (appShell) {
+    appShell.classList.toggle('is-sidebar-collapsed', !narrow && state.sidebarCollapsed);
+  }
+  if (sidebarEl) {
+    sidebarEl.classList.toggle('is-open', narrow && state.sidebarOpen);
+  }
+  if (sidebarBackdrop) {
+    const showBackdrop = narrow && state.sidebarOpen;
+    sidebarBackdrop.classList.toggle('hidden', !showBackdrop);
+    sidebarBackdrop.classList.toggle('is-open', showBackdrop);
+  }
+  if (btnSidebarToggle) {
+    const expanded = narrow ? state.sidebarOpen : !state.sidebarCollapsed;
+    btnSidebarToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    const label = narrow
+      ? (expanded ? '关闭导航菜单' : '打开导航菜单')
+      : (expanded ? '收起侧边栏 (⌘B)' : '展开侧边栏 (⌘B)');
+    btnSidebarToggle.setAttribute('aria-label', label);
+    btnSidebarToggle.title = label;
+  }
 }
 
 function setSidebarOpen(open) {
-  const next = Boolean(open);
-  state.sidebarOpen = next;
-  if (sidebarEl) sidebarEl.classList.toggle('is-open', next);
-  if (sidebarBackdrop) {
-    sidebarBackdrop.classList.toggle('hidden', !next);
-    sidebarBackdrop.classList.toggle('is-open', next);
+  state.sidebarOpen = Boolean(open);
+  syncSidebarAttrs();
+}
+
+function toggleSidebar() {
+  if (isNarrowViewport()) {
+    state.sidebarOpen = !state.sidebarOpen;
+  } else {
+    state.sidebarCollapsed = !state.sidebarCollapsed;
+    writeStorage('pr_sidebar_collapsed', state.sidebarCollapsed ? '1' : '0');
   }
-  if (btnSidebarToggle) {
-    btnSidebarToggle.setAttribute('aria-expanded', next ? 'true' : 'false');
+  syncSidebarAttrs();
+}
+
+function setInboxDetailMode(mode) {
+  const next = mode === 'drawer' ? 'drawer' : 'inline';
+  state.inboxDetailMode = next;
+  writeStorage('pr_inbox_detail_mode', next);
+  if (next === 'inline') {
+    state.activePaperKey = null;
+    state.confirmDedupKey = null;
+  } else if (!state.activePaperKey && state.focusedPaperKey) {
+    state.activePaperKey = state.focusedPaperKey;
   }
+  rerender();
+}
+
+function openShortcutsModal() {
+  const groups = [
+    ['列表浏览与选择（收件箱 / 主动检索）', [
+      ['上下移动焦点条目', '↑ / ↓ 或 K / J'],
+      ['展开 / 收起当前论文详情与原文摘要', 'Enter'],
+      ['勾选 / 取消勾选当前条目', 'Space 或 X'],
+      ['连续多选区间', 'Shift + 点击 / Shift + ↑↓'],
+      ['聚焦搜索框 / 退出搜索框', '/ 与 Esc'],
+      ['打开条目右键菜单', '右键 或 ⋯ 按钮'],
+    ]],
+    ['单篇快捷动作（焦点在论文条目上）', [
+      ['打开论文原文页', 'O'],
+      ['下载或打开本地 PDF', 'P'],
+      ['标记喜欢 / 撤销', 'L'],
+      ['标记不感兴趣 / 撤销', 'D'],
+      ['切换已读 / 未读', 'M 或 U'],
+      ['归档（或移回收件箱）并移至下一篇', 'E 或 A'],
+      ['加入追踪清单', 'W'],
+      ['复制 arXiv ID / DOI / 标题', 'C'],
+    ]],
+    ['全局导航', [
+      ['收起 / 展开左侧导航栏', '⌘B / Ctrl+B'],
+      ['切换侧栏详情开关（收件箱）', ']'],
+      ['页签组内方向键切换', '← / →（聚焦页签时）'],
+      ['查看本快捷键说明', '?'],
+    ]],
+  ];
+
+  const body = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
+    groups.map(([title, rows]) => el('div', null,
+      el('div', { class: 'field-label', style: { marginBottom: '6px' } }, title),
+      el('div', { class: 'shortcut-grid' },
+        rows.map(([desc, keys]) => el('div', { class: 'shortcut-row' },
+          el('span', null, desc),
+          el('kbd', { class: 'kbd' }, keys),
+        )),
+      ),
+    )),
+  );
+  openModal('键盘快捷键与操作说明', body);
 }
 
 function topicLabel(tid) {
@@ -235,14 +418,12 @@ function renderWorkspaceSelector() {
   if (!list.length) {
     const fallbackName = state.overview?.workspace?.name || '当前目录';
     const fallbackId = state.overview?.workspace?.id || '';
-    workspaceSelect.replaceChildren(
-      el('option', { value: fallbackId, selected: true }, fallbackName),
-    );
+    setChildren(workspaceSelect, el('option', { value: fallbackId, selected: true }, fallbackName));
     return;
   }
 
-  workspaceSelect.replaceChildren(
-    ...list.map((w) => el('option', {
+  setChildren(workspaceSelect,
+    list.map((w) => el('option', {
       value: w.id,
       selected: w.is_active || w.id === activeId,
     }, w.name || w.id)),
@@ -280,7 +461,7 @@ function renderOverview() {
   }
 
   if (state.errors.overview && !ov) {
-    overviewStrip.replaceChildren(
+    setChildren(overviewStrip,
       el('span', { class: 'ov-item', style: { color: 'var(--err)' }, title: state.errors.overview },
         el('span', { class: 'dot dot-err' }),
         el('span', { class: 'ov-text' }, '服务离线'),
@@ -289,7 +470,7 @@ function renderOverview() {
     return;
   }
   if (!ov) {
-    overviewStrip.replaceChildren(el('span', { class: 'meta-muted' }, '正在读取本机状态…'));
+    setChildren(overviewStrip, el('span', { class: 'meta-muted' }, '正在读取本机状态…'));
     return;
   }
 
@@ -324,7 +505,7 @@ function renderOverview() {
     );
   }
 
-  overviewStrip.replaceChildren(...items);
+  setChildren(overviewStrip, items);
 
   if (activeCount > 0) {
     btnGlobalJobs.classList.remove('hidden');
@@ -334,11 +515,76 @@ function renderOverview() {
   }
 }
 
+function computeTopbarMeta() {
+  if (state.tab === 'papers') {
+    const papers = Array.isArray(state.papers) ? state.papers : [];
+    if (!papers.length) return '';
+    let unread = 0;
+    let total = 0;
+    let latest = '';
+    for (const p of papers) {
+      const st = p?.inbox_state || 'active';
+      if (st === 'active') {
+        total += 1;
+        if (!p.read) unread += 1;
+      } else if (st === 'archived') {
+        total += 1;
+      }
+      const dk = p.pushed_date || dateKey(p.pushed_at);
+      if (dk && dk > latest) latest = dk;
+    }
+    return `${unread} 篇未读 · 共 ${total} 篇${latest ? ` · 最新 ${latest}` : ''}`;
+  }
+  if (state.tab === 'adhoc') {
+    const list = Array.isArray(state.adhocList) ? state.adhocList : null;
+    return list ? `历史检索 ${list.length} 条` : '';
+  }
+  if (state.tab === 'downloads') {
+    const files = state.downloadStats?.files;
+    const dir = state.downloadStats?.dir;
+    const parts = [];
+    if (Array.isArray(files)) parts.push(`本地 PDF ${files.length} 篇`);
+    if (dir) parts.push(dir);
+    return parts.join(' · ');
+  }
+  if (state.tab === 'watchlist') {
+    if (!state.watchlist) return '';
+    const pCount = Array.isArray(state.watchlist.papers) ? state.watchlist.papers.length : 0;
+    const aCount = Array.isArray(state.watchlist.authors) ? state.watchlist.authors.length : 0;
+    return `论文 ${pCount} 篇 · 学者 ${aCount} 位`;
+  }
+  if (state.tab === 'config') {
+    const count = Array.isArray(state.configDraft?.topics) ? state.configDraft.topics.length : null;
+    const parts = [];
+    if (count !== null) parts.push(`${count} 个子方向`);
+    if (state.configDirty) parts.push('有未保存更改');
+    return parts.join(' · ');
+  }
+  if (state.tab === 'zotero') {
+    const cols = Array.isArray(state.zotero?.collections) ? state.zotero.collections.length : null;
+    const parts = [];
+    if (cols !== null) parts.push(`${cols} 个集合`);
+    if (state.zoteroDirty) parts.push('未同步更改');
+    return parts.join(' · ');
+  }
+  if (state.tab === 'ops') {
+    const ov = state.overview;
+    if (!ov) return '';
+    const sched = typeof ov.local_schedule === 'boolean' ? ov.local_schedule : Boolean(ov.local_schedule?.enabled);
+    return `本机定时：${sched ? '已开启' : '未开启'}`;
+  }
+  if (state.tab === 'settings') {
+    return state.overview?.workspace?.name || '';
+  }
+  return '';
+}
+
 function updateNavBadges() {
   const papersBadge = document.getElementById('nav-badge-papers');
   const dlBadge = document.getElementById('nav-badge-downloads');
   const wlBadge = document.getElementById('nav-badge-watchlist');
   const cfgDot = document.getElementById('nav-badge-config');
+  const zotDot = document.getElementById('nav-badge-zotero');
 
   const unread = (state.papers && state.papers.length)
     ? state.papers.filter((p) => (p.inbox_state || 'active') === 'active' && !p.read).length
@@ -366,8 +612,8 @@ function updateNavBadges() {
     wlBadge.classList.add('hidden');
   }
 
-  if (state.configDirty) cfgDot.classList.remove('hidden');
-  else cfgDot.classList.add('hidden');
+  if (cfgDot) cfgDot.classList.toggle('hidden', !state.configDirty);
+  if (zotDot) zotDot.classList.toggle('hidden', !state.zoteroDirty);
 
   document.querySelectorAll('.nav-tab').forEach((btn) => {
     const active = btn.dataset.tab === state.tab;
@@ -378,26 +624,74 @@ function updateNavBadges() {
   if (topbarTitle) {
     topbarTitle.textContent = TAB_LABELS[state.tab] || 'Paper Radar';
   }
+  if (topbarMeta) {
+    topbarMeta.textContent = computeTopbarMeta();
+  }
 }
 
 function renderGlobalBanner() {
   if (state.errors.overview) {
     globalBanner.className = 'banner banner-err';
-    globalBanner.replaceChildren(
+    setChildren(globalBanner,
       el('span', null, `无法获取本机服务概览：${state.errors.overview}`),
       el('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => loadOverview(true) }, '重新连接'),
     );
     globalBanner.classList.remove('hidden');
   } else {
     globalBanner.classList.add('hidden');
-    globalBanner.replaceChildren();
+    setChildren(globalBanner);
   }
 }
 
-function isUserTypingInView() {
+function isUserInteractingWithControl() {
   const active = document.activeElement;
   if (!active || !viewRoot.contains(active)) return false;
   return ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName);
+}
+
+function captureFocusSnapshot() {
+  const active = document.activeElement;
+  if (!active || !viewRoot.contains(active) || !(active instanceof HTMLElement)) return null;
+  const snap = {
+    id: active.id || '',
+    rowKey: '',
+    isRowItself: active.classList.contains('paper-row'),
+    selStart: null,
+    selEnd: null,
+  };
+  const row = active.closest('.paper-row');
+  if (row && row.dataset.key) {
+    snap.rowKey = row.dataset.key;
+  }
+  if (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') {
+    try {
+      snap.selStart = active.selectionStart;
+      snap.selEnd = active.selectionEnd;
+    } catch {
+      // ignore non-selectable input types
+    }
+  }
+  return snap;
+}
+
+function restoreFocusSnapshot(snap) {
+  if (!snap) return;
+  let target = null;
+  if (snap.id) {
+    target = document.getElementById(snap.id);
+  } else if (snap.isRowItself && snap.rowKey) {
+    target = viewRoot.querySelector(`.paper-row[data-key="${CSS.escape(snap.rowKey)}"]`);
+  }
+  if (target && target instanceof HTMLElement && document.activeElement !== target) {
+    target.focus({ preventScroll: true });
+    if (snap.selStart !== null && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+      try {
+        target.setSelectionRange(snap.selStart, snap.selEnd ?? snap.selStart);
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 function rerender(fromBackgroundPoll = false) {
@@ -405,9 +699,13 @@ function rerender(fromBackgroundPoll = false) {
   updateNavBadges();
   renderGlobalBanner();
 
-  if (fromBackgroundPoll && isUserTypingInView()) {
+  if (fromBackgroundPoll && (isUserInteractingWithControl() || (contextMenuRoot && !contextMenuRoot.classList.contains('hidden')))) {
     return;
   }
+
+  const detailBody = viewRoot.querySelector('.detail-pane-body');
+  const prevDetailScroll = detailBody ? detailBody.scrollTop : 0;
+  const focusSnap = captureFocusSnapshot();
 
   const ctx = { state, actions };
   if (state.tab === 'papers') renderPapersView(viewRoot, ctx);
@@ -418,6 +716,14 @@ function rerender(fromBackgroundPoll = false) {
   else if (state.tab === 'config') renderConfigView(viewRoot, ctx);
   else if (state.tab === 'settings') renderSettingsView(viewRoot, ctx);
   else if (state.tab === 'ops') renderOpsView(viewRoot, ctx);
+
+  updateNavBadges();
+
+  const nextDetailBody = viewRoot.querySelector('.detail-pane-body');
+  if (nextDetailBody && prevDetailScroll > 0) {
+    nextDetailBody.scrollTop = prevDetailScroll;
+  }
+  restoreFocusSnapshot(focusSnap);
 }
 
 // ---------- Data Loaders ----------
@@ -453,12 +759,67 @@ async function loadWorkspaces(force = false) {
   }
 }
 
+function resetWorkspaceScopedState() {
+  state.papers = [];
+  state.zotero = null;
+  state.zoteroDraft = null;
+  state.zoteroDirty = false;
+  state.zoteroFilter = '';
+  state.zoteroCollapsed = new Set();
+  state.zoteroExcludeOpen = false;
+  state.watchlist = null;
+  state.watchAddForm = { advanced: false, quick: '', title: '', doi: '', arxiv_id: '', openalex_id: '' };
+  state.watchAuthorInput = '';
+  state.config = null;
+  state.configBase = null;
+  state.configDraft = null;
+  state.configRevision = undefined;
+  state.configDirty = false;
+  state.configValidation = null;
+  state.configTopicDir = '';
+  state.expandedTopicKeys = new Set();
+  state.expandedProfileTopics = new Set();
+  state.runs = null;
+  state.githubCI = null;
+  state.githubProxy = null;
+  state.githubLoadedOnce = false;
+  state.proxyDraft = null;
+  state.githubAccounts = null;
+  state.ghAccountDraft = undefined;
+  state.secrets = null;
+  state.secretsDraft = {};
+  state.evalCases = null;
+  state.interestsProfile = null;
+  state.downloadStats = null;
+  state.downloadTargetsDraft = '';
+  state.downloadedFilesQuery = '';
+  state.maintenanceStats = null;
+  state.prefsDraft = null;
+  state.opsNotifyMode = '';
+  state.newWorkspaceForm = null;
+  state.adhocList = null;
+  state.adhocActiveId = null;
+  state.adhocActive = null;
+  state.adhocFocusedKey = null;
+  state.adhocSelectedKeys = new Set();
+  state.adhocExpandedAbstracts = new Set();
+  state.activePaperKey = null;
+  state.focusedPaperKey = null;
+  state.lastCheckedPaperKey = null;
+  state.confirmDedupKey = null;
+  state.selectedKeys = new Set();
+  state.expandedPapers = new Set();
+  state.expandedJobLogs = new Set();
+  state.trackedActiveJobIds = new Set();
+  state.errors = {};
+}
+
 async function switchWorkspace(id) {
   if (!id) return;
   const activeId = state.workspaces?.active_id;
   if (id === activeId) return;
 
-  if (state.configDirty && !window.confirm('当前研究方向有未保存修改，切换工作区将丢弃未保存内容，是否继续？')) {
+  if ((state.configDirty || state.zoteroDirty) && !window.confirm('当前有未保存的研究方向或 Zotero 映射更改，切换工作区将丢弃未保存内容，是否继续？')) {
     renderWorkspaceSelector();
     return;
   }
@@ -466,46 +827,7 @@ async function switchWorkspace(id) {
   if (workspaceSelect) workspaceSelect.disabled = true;
   try {
     const res = await api.postSwitchWorkspace(id);
-
-    // Clear all workspace-scoped cached state
-    state.papers = [];
-    state.zotero = null;
-    state.zoteroDraft = null;
-    state.zoteroDirty = false;
-    state.zoteroFilter = '';
-    state.zoteroCollapsed = new Set();
-    state.watchlist = null;
-    state.config = null;
-    state.configBase = null;
-    state.configDraft = null;
-    state.configRevision = undefined;
-    state.configDirty = false;
-    state.configValidation = null;
-    state.configTopicDir = '';
-    state.expandedTopicKeys = new Set();
-    state.runs = null;
-    state.githubCI = null;
-    state.githubProxy = null;
-    state.githubCron = null;
-    state.githubAccounts = null;
-    state.secrets = null;
-    state.secretsDraft = {};
-    state.evalCases = null;
-    state.interestsProfile = null;
-    state.downloadStats = null;
-    state.downloadProviders = null;
-    state.maintenanceStats = null;
-    state.adhocList = null;
-    state.adhocActiveId = null;
-    state.adhocActive = null;
-    state.adhocSelectedKeys = new Set();
-    state.activePaperKey = null;
-    state.lastCheckedPaperKey = null;
-    state.selectedKeys = new Set();
-    state.expandedPapers = new Set();
-    state.expandedJobLogs = new Set();
-    state.trackedActiveJobIds = new Set();
-    state.errors = {};
+    resetWorkspaceScopedState();
 
     if (Array.isArray(res?.workspaces)) {
       state.workspaces = {
@@ -518,8 +840,8 @@ async function switchWorkspace(id) {
       loadOverview(true),
       loadWorkspaces(true),
       loadPreferences(true),
-      loadJobs(true),
-      loadConfig(true),
+      loadJobs(true, true),
+      loadConfig(true, true),
     ]);
 
     navigate(state.tab, false);
@@ -540,7 +862,8 @@ async function loadPreferences(force = false) {
     const prefs = await api.getPreferences();
     if (prefs && typeof prefs === 'object') {
       state.preferences = { ...state.preferences, ...prefs };
-      writeStoredDensity(state.preferences.inbox_density);
+      if (state.prefsDraft) state.prefsDraft = { ...state.preferences };
+      writeStorage('pr_inbox_density', state.preferences.inbox_density);
     }
     state.errors.preferences = null;
   } catch (err) {
@@ -555,37 +878,44 @@ async function updatePreferences(patch) {
   if (!patch || typeof patch !== 'object') return;
   const prev = { ...state.preferences };
   state.preferences = { ...state.preferences, ...patch };
-  if (patch.inbox_density) writeStoredDensity(patch.inbox_density);
+  if (state.prefsDraft) state.prefsDraft = { ...state.prefsDraft, ...patch };
+  if (patch.inbox_density) writeStorage('pr_inbox_density', patch.inbox_density);
   rerender();
 
   try {
     const saved = await api.putPreferences(patch);
     if (saved && typeof saved === 'object') {
       state.preferences = { ...state.preferences, ...saved };
-      writeStoredDensity(state.preferences.inbox_density);
+      if (state.prefsDraft) state.prefsDraft = { ...state.prefsDraft, ...saved };
+      writeStorage('pr_inbox_density', state.preferences.inbox_density);
     }
     rerender(true);
   } catch (err) {
     state.preferences = prev;
-    writeStoredDensity(prev.inbox_density);
+    if (state.prefsDraft) state.prefsDraft = { ...prev };
+    writeStorage('pr_inbox_density', prev.inbox_density);
     toast(`保存偏好失败：${err.message}`, 'err');
     rerender();
   }
 }
 
-async function loadPapers(force = false) {
+async function loadPapers(force = false, fromPoll = false) {
   if (state.loading.papers && !force) return;
   state.loading.papers = true;
-  if (!state.papers.length) rerender();
+  if (!state.papers.length) rerender(fromPoll);
   try {
     const res = await api.getPapers();
     state.papers = Array.isArray(res.papers) ? res.papers : [];
+    const validKeys = new Set(state.papers.map((p) => p.key));
+    for (const k of Array.from(state.selectedKeys)) {
+      if (!validKeys.has(k)) state.selectedKeys.delete(k);
+    }
     state.errors.papers = null;
   } catch (err) {
     state.errors.papers = err.message;
   } finally {
     state.loading.papers = false;
-    rerender();
+    rerender(fromPoll);
   }
 }
 
@@ -622,10 +952,10 @@ async function refreshSingleJob(id) {
   }
 }
 
-async function loadZotero(force = false) {
+async function loadZotero(force = false, fromPoll = false) {
   if (state.loading.zotero && !force) return;
   state.loading.zotero = true;
-  if (!state.zotero) rerender();
+  if (!state.zotero) rerender(fromPoll);
   try {
     const res = await api.getZoteroTree();
     state.zotero = res;
@@ -652,14 +982,14 @@ async function loadZotero(force = false) {
     state.errors.zotero = err.message;
   } finally {
     state.loading.zotero = false;
-    rerender();
+    rerender(fromPoll);
   }
 }
 
-async function loadWatchlist(force = false) {
+async function loadWatchlist(force = false, fromPoll = false) {
   if (state.loading.watchlist && !force) return;
   state.loading.watchlist = true;
-  if (!state.watchlist) rerender();
+  if (!state.watchlist) rerender(fromPoll);
   try {
     state.watchlist = await api.getWatchlist();
     state.errors.watchlist = null;
@@ -667,14 +997,14 @@ async function loadWatchlist(force = false) {
     state.errors.watchlist = err.message;
   } finally {
     state.loading.watchlist = false;
-    rerender();
+    rerender(fromPoll);
   }
 }
 
-async function loadConfig(force = false) {
+async function loadConfig(force = false, fromPoll = false) {
   if (state.loading.config && !force) return;
   state.loading.config = true;
-  if (!state.configDraft) rerender();
+  if (!state.configDraft) rerender(fromPoll);
   try {
     const res = await api.getConfig();
     const cfg = res.config || {};
@@ -690,7 +1020,7 @@ async function loadConfig(force = false) {
     state.errors.config = err.message;
   } finally {
     state.loading.config = false;
-    rerender();
+    rerender(fromPoll);
   }
 }
 
@@ -723,20 +1053,6 @@ async function loadDownloadStats(force = false) {
   }
 }
 
-async function loadDownloadProviders(force = false) {
-  if (state.loading.downloadProviders && !force) return;
-  state.loading.downloadProviders = true;
-  try {
-    state.downloadProviders = await api.getDownloadProviders();
-    state.errors.downloadProviders = null;
-  } catch (err) {
-    state.errors.downloadProviders = err.message;
-  } finally {
-    state.loading.downloadProviders = false;
-    rerender(true);
-  }
-}
-
 async function loadGitHubAccounts(force = false) {
   if (state.loading.githubAccounts && !force) return;
   state.loading.githubAccounts = true;
@@ -765,31 +1081,31 @@ async function loadMaintenanceStats(force = false) {
   }
 }
 
-async function loadAdhocList(force = false) {
+async function loadAdhocList(force = false, fromPoll = false) {
   if (state.loading.adhocList && !force) return;
   state.loading.adhocList = true;
-  if (!state.adhocList) rerender();
+  if (!state.adhocList) rerender(fromPoll);
   try {
     const res = await api.getAdhocSearches();
     const list = Array.isArray(res?.searches) ? res.searches : (Array.isArray(res) ? res : []);
     state.adhocList = list;
     state.errors.adhocList = null;
     if (!state.adhocActiveId && list.length && list[0]?.id) {
-      loadAdhocDetail(list[0].id);
+      loadAdhocDetail(list[0].id, fromPoll);
     }
   } catch (err) {
     state.errors.adhocList = err.message;
   } finally {
     state.loading.adhocList = false;
-    rerender();
+    rerender(fromPoll);
   }
 }
 
-async function loadAdhocDetail(id) {
+async function loadAdhocDetail(id, fromPoll = false) {
   if (!id) return;
   state.adhocActiveId = id;
   state.loading.adhocActive = true;
-  rerender();
+  rerender(fromPoll);
   try {
     state.adhocActive = await api.getAdhocSearch(id);
     state.errors.adhocActive = null;
@@ -797,11 +1113,11 @@ async function loadAdhocDetail(id) {
     state.errors.adhocActive = err.message;
   } finally {
     state.loading.adhocActive = false;
-    rerender();
+    rerender(fromPoll);
   }
 }
 
-async function loadRuns(force = false) {
+async function loadRuns(force = false, fromPoll = false) {
   if (state.loading.runs && !force) return;
   state.loading.runs = true;
   try {
@@ -812,22 +1128,28 @@ async function loadRuns(force = false) {
     state.errors.runs = err.message;
   } finally {
     state.loading.runs = false;
-    rerender();
+    rerender(fromPoll);
   }
 }
 
-async function loadGitHub() {
-  if (state.loading.github) return;
+async function loadGitHub(force = false) {
+  if (state.loading.github && !force) return;
   state.loading.github = true;
-  rerender();
+  rerender(true);
   const [ci, proxy] = await Promise.allSettled([api.getGitHubCI(), api.getGitHubProxy()]);
   if (ci.status === 'fulfilled') {
     state.githubCI = ci.value;
     state.errors.github = null;
   } else {
-    state.errors.github = ci.reason.message;
+    state.errors.github = ci.reason?.message || '读取失败';
   }
-  if (proxy.status === 'fulfilled' && !state.githubProxy) state.githubProxy = proxy.value;
+  if (proxy.status === 'fulfilled') {
+    state.githubProxy = proxy.value;
+    state.errors.githubProxy = null;
+  } else {
+    state.errors.githubProxy = proxy.reason?.message || '读取代理配置失败';
+  }
+  state.githubLoadedOnce = true;
   state.loading.github = false;
   rerender(true);
 }
@@ -835,7 +1157,7 @@ async function loadGitHub() {
 async function loadSecrets(silent = false, refreshCloud = false) {
   if (!silent && !state.secrets) {
     state.loading.secrets = true;
-    rerender();
+    rerender(true);
   }
   const applyData = (data) => {
     state.secrets = data;
@@ -885,36 +1207,38 @@ async function loadEvalCases() {
 
 // ---------- Workspace Management Modal ----------
 
-function openWorkspaceModal() {
+function openWorkspaceModal(preservedDraft = null) {
   if (!state.workspaces) loadWorkspaces(true);
 
   const list = Array.isArray(state.workspaces?.workspaces) ? state.workspaces.workspaces : [];
-  let nameVal = '';
-  let pathVal = '';
-  let modeVal = 'local';
-  let descVal = '';
-  let initVal = true;
+  const draft = preservedDraft || {
+    name: '',
+    path: '',
+    mode: 'local',
+    desc: '',
+    init: true,
+  };
 
-  const listContainer = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '16px' } },
+  const listContainer = el('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '14px' } },
     ...(list.length ? list.map((w) => el('div', {
       style: {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: '10px',
-        padding: '10px 12px',
-        border: `1px solid ${w.is_active ? '#BFDBFE' : 'var(--border)'}`,
+        padding: '9px 12px',
+        border: `1px solid ${w.is_active ? 'var(--accent-border)' : 'var(--border)'}`,
         borderRadius: 'var(--radius-md)',
         background: w.is_active ? 'var(--accent-soft)' : 'var(--surface-hover)',
       },
     },
       el('div', { style: { minWidth: '0', flex: '1' } },
         el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
-          el('strong', { style: { fontSize: '13.5px' } }, w.name || w.id),
+          el('strong', { style: { fontSize: '13px' } }, w.name || w.id),
           el('span', { class: `badge ${w.mode === 'hybrid' ? 'badge-accent' : ''}` }, w.mode === 'hybrid' ? '云端协同' : '纯本地'),
           w.is_active ? el('span', { class: 'badge badge-ok' }, '当前') : null,
         ),
-        el('div', { class: 'mono meta-muted', style: { fontSize: '11.5px', marginTop: '3px', overflowWrap: 'anywhere' } }, w.config_path),
+        el('div', { class: 'mono meta-muted', style: { fontSize: '11.5px', marginTop: '2px', overflowWrap: 'anywhere' } }, w.config_path),
       ),
       el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexShrink: '0' } },
         !w.is_active ? el('button', {
@@ -933,7 +1257,7 @@ function openWorkspaceModal() {
               await api.deleteWorkspace(w.id);
               await loadWorkspaces(true);
               toast(`已移除工作区：${w.name}`, 'ok');
-              openWorkspaceModal();
+              openWorkspaceModal(draft);
             } catch (err) {
               toast(`移除失败：${err.message}`, 'err');
             }
@@ -944,7 +1268,7 @@ function openWorkspaceModal() {
   );
 
   const submitBtn = el('button', { type: 'button', class: 'btn btn-primary btn-sm' }, '创建工作区');
-  const form = el('div', { style: { borderTop: '1px solid var(--border)', paddingTop: '14px' } },
+  const form = el('div', { style: { borderTop: '1px solid var(--border)', paddingTop: '12px' } },
     el('h3', { style: { margin: '0 0 10px', fontSize: '13.5px', fontWeight: '600' } }, '新建工作区'),
     el('div', { class: 'grid-2' },
       el('div', { class: 'field' },
@@ -953,15 +1277,16 @@ function openWorkspaceModal() {
           type: 'text',
           class: 'input input-sm',
           placeholder: '例如：课题组 / 医疗方向',
-          oninput: (e) => { nameVal = e.target.value; },
+          value: draft.name,
+          oninput: (e) => { draft.name = e.target.value; },
         }),
       ),
       el('div', { class: 'field' },
         el('label', { class: 'field-label' }, '运行模式'),
         el('select', {
           class: 'select select-sm',
-          value: modeVal,
-          onchange: (e) => { modeVal = e.target.value; },
+          value: draft.mode,
+          onchange: (e) => { draft.mode = e.target.value; },
         },
           el('option', { value: 'local' }, '纯本地'),
           el('option', { value: 'hybrid' }, '云端协同'),
@@ -974,23 +1299,25 @@ function openWorkspaceModal() {
         type: 'text',
         class: 'input input-sm mono',
         placeholder: '~/workspaces/lab/config.yaml',
-        oninput: (e) => { pathVal = e.target.value; },
+        value: draft.path,
+        oninput: (e) => { draft.path = e.target.value; },
       }),
     ),
     el('div', { class: 'field' },
-      el('label', { class: 'field-label' }, '说明（可选）'),
+      el('label', { class: 'field-label' }, '说明（选填）'),
       el('input', {
         type: 'text',
         class: 'input input-sm',
         placeholder: '工作区用途备注',
-        oninput: (e) => { descVal = e.target.value; },
+        value: draft.desc,
+        oninput: (e) => { draft.desc = e.target.value; },
       }),
     ),
     el('label', { style: { display: 'flex', alignItems: 'center', gap: '7px', fontSize: '12.5px', marginBottom: '12px', cursor: 'pointer' } },
       el('input', {
         type: 'checkbox',
-        checked: initVal,
-        onchange: (e) => { initVal = e.target.checked; },
+        checked: draft.init,
+        onchange: (e) => { draft.init = e.target.checked; },
       }),
       '路径不存在时自动初始化基础配置',
     ),
@@ -998,21 +1325,21 @@ function openWorkspaceModal() {
   );
 
   submitBtn.addEventListener('click', async () => {
-    if (!nameVal.trim() || !pathVal.trim()) {
+    if (!draft.name.trim() || !draft.path.trim()) {
       toast('请填写名称和配置文件路径', 'warn');
       return;
     }
     submitBtn.disabled = true;
     try {
       const res = await api.postWorkspace({
-        name: nameVal.trim(),
-        config_path: pathVal.trim(),
-        mode: modeVal,
-        description: descVal.trim(),
-        initialize: initVal,
+        name: draft.name.trim(),
+        config_path: draft.path.trim(),
+        mode: draft.mode,
+        description: draft.desc.trim(),
+        initialize: draft.init,
       });
       await loadWorkspaces(true);
-      toast(`已创建工作区：${res?.workspace?.name || nameVal.trim()}`, 'ok');
+      toast(`已创建工作区：${res?.workspace?.name || draft.name.trim()}`, 'ok');
       if (res?.workspace?.id) {
         closeModal();
         await switchWorkspace(res.workspace.id);
@@ -1089,36 +1416,32 @@ function handleJobTransitions(latestJobs) {
     if (['fetch', 'pdf_fetch'].includes(job.kind)) completedFetch = true;
     else if (job.kind === 'adhoc_search' && ok && job.result?.search_id) {
       completedAdhocId = job.result.search_id;
-    }
-    else if (job.kind === 'zotero_sync') completedZotero = true;
+    } else if (job.kind === 'zotero_sync') completedZotero = true;
     else if (job.kind === 'watchlist_refresh') completedWatchlist = true;
     else if (job.kind === 'github_ci') {
-      if (ok && job.result?.cron === state.githubCron) state.githubCron = null;
-      loadGitHub();
-    }
-    else if (job.kind === 'github_secrets') {
+      loadGitHub(true);
+    } else if (job.kind === 'github_secrets') {
       loadSecrets(true);
-    }
-    else if (['run', 'eval', 'git_pull', 'git_sync', 'schedule'].includes(job.kind)) completedRunOrGit = true;
+    } else if (['run', 'eval', 'git_pull', 'git_sync', 'schedule'].includes(job.kind)) completedRunOrGit = true;
   }
 
   if (completedFetch) {
-    loadPapers(true);
+    loadPapers(true, true);
     if (state.downloadStats !== null || state.tab === 'downloads') loadDownloadStats(true);
   }
   if (completedAdhocId) {
-    loadAdhocList(true);
-    loadAdhocDetail(completedAdhocId);
+    loadAdhocList(true, true);
+    loadAdhocDetail(completedAdhocId, true);
   }
   if (completedZotero) {
     loadOverview(true);
-    if (state.tab === 'zotero') loadZotero();
+    if (state.zotero !== null || state.tab === 'zotero') loadZotero(false, true);
   }
-  if (completedWatchlist && state.watchlist) loadWatchlist(true);
+  if (completedWatchlist && state.watchlist) loadWatchlist(true, true);
   if (completedRunOrGit) {
     loadOverview(true);
-    loadPapers(true);
-    if (state.runs !== null || state.tab === 'ops' || state.tab === 'config') loadRuns(true);
+    loadPapers(true, true);
+    if (state.runs !== null || state.tab === 'ops' || state.tab === 'config') loadRuns(true, true);
   }
 }
 
@@ -1168,6 +1491,7 @@ async function gitSync() {
 function navigate(tab, updateHash = true) {
   const next = VALID_TABS.has(tab) ? tab : 'papers';
   state.tab = next;
+  closeContextMenu();
   setSidebarOpen(false);
 
   if (updateHash && window.location.hash !== `#${next}`) {
@@ -1178,32 +1502,30 @@ function navigate(tab, updateHash = true) {
   if (next === 'papers' && !state.papers.length) loadPapers();
   if (next === 'adhoc' && !state.adhocList) loadAdhocList();
   if (next === 'downloads') {
-    loadJobs(true);
+    loadJobs(true, true);
     loadDownloadStats(true);
-    if (!state.downloadProviders) loadDownloadProviders();
   }
   if (next === 'watchlist' && !state.watchlist) loadWatchlist();
   if (next === 'config') {
     if (!state.configDraft) loadConfig();
     if (!state.interestsProfile) loadInterestsProfile();
     if (!state.evalCases) loadEvalCases();
-    if (state.configSubtab === 'recall' && !state.runs) loadRuns();
   }
   if (next === 'zotero') {
     if (!state.zotero) loadZotero();
-    if (!state.config) loadConfig();
+    if (!state.config) loadConfig(false, true);
   }
   if (next === 'ops') {
     loadGitHub();
     loadOverview(true);
-    loadRuns(true);
-    loadJobs(true);
+    loadRuns(true, true);
+    loadJobs(true, true);
     if (!state.configDraft) loadConfig();
     if (!state.evalCases) loadEvalCases();
   }
   if (next === 'settings') {
     if (!state.secrets) loadSecrets();
-    if (!state.configDraft) loadConfig();
+    if (!state.configDraft) loadConfig(false, true);
     if (!state.githubAccounts) loadGitHubAccounts();
     if (!state.maintenanceStats) loadMaintenanceStats();
     if (!state.workspaces) loadWorkspaces();
@@ -1217,6 +1539,11 @@ const actions = {
   toast,
   openModal,
   closeModal,
+  openContextMenu,
+  closeContextMenu,
+  openShortcutsModal,
+  setInboxDetailMode,
+  toggleSidebar,
   topicLabel,
   updateNavBadges,
   setSidebarOpen,
@@ -1235,7 +1562,6 @@ const actions = {
   loadConfig,
   loadInterestsProfile,
   loadDownloadStats,
-  loadDownloadProviders,
   loadGitHubAccounts,
   loadMaintenanceStats,
   loadAdhocList,
@@ -1248,9 +1574,69 @@ const actions = {
   gitSync,
 };
 
+function handleContextMenuKeydown(e) {
+  if (!contextMenuRoot || contextMenuRoot.classList.contains('hidden')) return false;
+  const items = Array.from(contextMenuRoot.querySelectorAll('.ctx-menu-item:not(:disabled)'));
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeContextMenu(true);
+    return true;
+  }
+  if (e.key === 'Tab') {
+    closeContextMenu(false);
+    return false;
+  }
+  if (!items.length) return false;
+  const curIdx = items.indexOf(document.activeElement);
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    const next = items[(curIdx + 1) % items.length];
+    next?.focus({ preventScroll: true });
+    return true;
+  }
+  if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    const prev = items[(curIdx - 1 + items.length) % items.length];
+    prev?.focus({ preventScroll: true });
+    return true;
+  }
+  if (e.key === 'Home') {
+    e.preventDefault();
+    items[0]?.focus({ preventScroll: true });
+    return true;
+  }
+  if (e.key === 'End') {
+    e.preventDefault();
+    items[items.length - 1]?.focus({ preventScroll: true });
+    return true;
+  }
+  return false;
+}
+
+function handleTablistKeydown(e) {
+  const tabEl = document.activeElement?.closest('[role="tab"]');
+  if (!tabEl) return false;
+  const tablist = tabEl.closest('[role="tablist"]');
+  if (!tablist || tablist.classList.contains('sidebar-nav')) return false;
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return false;
+
+  const tabs = Array.from(tablist.querySelectorAll('[role="tab"]:not(:disabled)'));
+  const idx = tabs.indexOf(tabEl);
+  if (idx < 0 || tabs.length < 2) return false;
+  e.preventDefault();
+  const nextIdx = e.key === 'ArrowRight' ? (idx + 1) % tabs.length : (idx - 1 + tabs.length) % tabs.length;
+  const nextTab = tabs[nextIdx];
+  nextTab.focus();
+  nextTab.click();
+  return true;
+}
+
 function bindGlobalEvents() {
   document.querySelectorAll('.nav-tab').forEach((btn) => {
-    btn.addEventListener('click', () => navigate(btn.dataset.tab));
+    btn.addEventListener('click', () => {
+      navigate(btn.dataset.tab);
+      btn.blur();
+    });
   });
 
   if (workspaceSelect) {
@@ -1259,13 +1645,16 @@ function bindGlobalEvents() {
     });
   }
   if (btnWorkspaceAdd) {
-    btnWorkspaceAdd.addEventListener('click', openWorkspaceModal);
+    btnWorkspaceAdd.addEventListener('click', () => openWorkspaceModal());
   }
   if (btnSidebarToggle) {
-    btnSidebarToggle.addEventListener('click', () => setSidebarOpen(!state.sidebarOpen));
+    btnSidebarToggle.addEventListener('click', toggleSidebar);
   }
   if (sidebarBackdrop) {
     sidebarBackdrop.addEventListener('click', () => setSidebarOpen(false));
+  }
+  if (btnShortcutsHelp) {
+    btnShortcutsHelp.addEventListener('click', openShortcutsModal);
   }
 
   btnGlobalJobs.addEventListener('click', () => navigate('downloads'));
@@ -1275,6 +1664,25 @@ function bindGlobalEvents() {
   modalCloseBtn.addEventListener('click', closeModal);
   modalBackdrop.addEventListener('close', closeModal);
 
+  window.addEventListener('resize', () => {
+    syncSidebarAttrs();
+    closeContextMenu();
+  });
+
+  window.addEventListener('scroll', () => {
+    closeContextMenu();
+  }, { passive: true, capture: true });
+
+  document.addEventListener('pointerdown', (e) => {
+    if (contextMenuRoot && !contextMenuRoot.classList.contains('hidden')) {
+      if (!contextMenuRoot.contains(e.target)) {
+        closeContextMenu();
+      }
+    }
+  });
+
+  window.addEventListener('blur', () => closeContextMenu());
+
   window.addEventListener('hashchange', () => {
     const h = window.location.hash.replace(/^#/, '');
     if (VALID_TABS.has(h) && h !== state.tab) {
@@ -1283,32 +1691,62 @@ function bindGlobalEvents() {
   });
 
   window.addEventListener('beforeunload', (e) => {
-    if (state.configDirty) {
+    if (state.configDirty || state.zoteroDirty) {
       e.preventDefault();
       e.returnValue = '';
     }
   });
 
   document.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+
+    if (handleContextMenuKeydown(e)) return;
+
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      toggleSidebar();
+      return;
+    }
+
     if (e.key === 'Escape' && state.sidebarOpen) {
       setSidebarOpen(false);
       return;
     }
-    if (modalBackdrop.open || e.isComposing) return;
-    if (e.key === '/' && state.tab === 'papers') {
-      const tag = document.activeElement?.tagName;
-      if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) {
-        const search = document.getElementById('paper-search-input');
-        if (search) {
-          e.preventDefault();
-          search.focus();
-        }
+
+    if (modalBackdrop.open) return;
+
+    if (handleTablistKeydown(e)) return;
+
+    const active = document.activeElement;
+    const inField = active && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName);
+
+    if (inField) {
+      if (e.key === 'Escape' && active.id === 'paper-search-input') {
+        e.preventDefault();
+        active.blur();
+        const firstRow = viewRoot.querySelector('.paper-row');
+        if (firstRow instanceof HTMLElement) firstRow.focus({ preventScroll: true });
       }
+      return;
+    }
+
+    if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      openShortcutsModal();
+      return;
+    }
+
+    const ctx = { state, actions };
+    if (state.tab === 'papers') {
+      handlePapersKeydown(e, ctx);
+    } else if (state.tab === 'adhoc') {
+      handleAdhocKeydown(e, ctx);
     }
   });
 }
 
 function init() {
+  syncSidebarAttrs();
   bindGlobalEvents();
   const header = document.querySelector('.topbar');
   if (header) {
@@ -1322,13 +1760,13 @@ function init() {
   const initialTab = VALID_TABS.has(initialHash) ? initialHash : 'papers';
 
   navigate(initialTab, false);
-  // Preload lightweight shared state so workspace, preferences, topic names, and job status work immediately
+  // Preload lightweight shared state non-disruptively
   loadOverview();
   loadWorkspaces();
   loadPreferences();
-  loadJobs();
-  loadConfig();
-  loadWatchlist();
+  loadJobs(false, true);
+  loadConfig(false, true);
+  loadWatchlist(false, true);
 }
 
 init();

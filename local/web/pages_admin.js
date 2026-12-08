@@ -1,6 +1,27 @@
 import {
-  api, el, icon, deepClone, formatTime, isJobActive, jobKindLabel, jobStatusInfo, safeUrl,
+  api, el, setChildren, icon, deepClone, formatTime, isJobActive, jobKindLabel, jobStatusInfo, safeUrl,
 } from './api.js';
+
+const topicUidMap = new WeakMap();
+let nextTopicUid = 1;
+function getTopicUid(topicObj) {
+  if (!topicObj || typeof topicObj !== 'object') return 'topic-0';
+  let uid = topicUidMap.get(topicObj);
+  if (!uid) {
+    uid = `tuid-${nextTopicUid++}`;
+    topicUidMap.set(topicObj, uid);
+  }
+  return uid;
+}
+
+function setNumberValue(obj, key, rawVal, minVal = 0, maxVal = Infinity, isFloat = false) {
+  const trimmed = String(rawVal ?? '').trim();
+  if (!trimmed) return;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) return;
+  const clamped = Math.min(maxVal, Math.max(minVal, isFloat ? n : Math.round(n)));
+  obj[key] = clamped;
+}
 
 const PRESET_JOURNALS = [
   { name: 'TRC', label: 'Transportation Research Part C', issn: '0968-090X' },
@@ -247,7 +268,7 @@ export function renderConfigView(root, ctx) {
   const { state, actions } = ctx;
 
   if (state.errors.config && !state.configDraft) {
-    root.replaceChildren(
+    setChildren(root,
       el('div', { class: 'banner banner-err' },
         el('span', null, `加载配置失败：${state.errors.config}`),
         el('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => actions.loadConfig(true) }, '重试'),
@@ -257,8 +278,8 @@ export function renderConfigView(root, ctx) {
   }
 
   if (!state.configDraft) {
-    root.replaceChildren(
-      el('div', { class: 'panel' }, el('p', { class: 'meta-muted' }, '正在加载研究方向与 config.yaml 配置…')),
+    setChildren(root,
+      el('div', { class: 'panel' }, el('p', { class: 'meta-muted', style: { margin: '0' } }, '正在加载研究方向配置…')),
     );
     return;
   }
@@ -272,11 +293,6 @@ export function renderConfigView(root, ctx) {
     actions.updateNavBadges();
   };
 
-  const header = el('div', { class: 'view-header' },
-    el('div', null, titleWithIcon('compass', '研究方向', 'h1', 'view-title')),
-    renderConfigSaveActions(ctx),
-  );
-
   const subtabs = [
     ['profile', 'user', '兴趣画像总览'],
     ['topics', 'layers', `子方向编辑 (${draft.topics.length})`],
@@ -284,19 +300,22 @@ export function renderConfigView(root, ctx) {
     ['sources', 'book', '检索源与排序'],
   ];
 
-  const subtabBar = el('div', { class: 'config-subtabs', role: 'tablist' },
-    subtabs.map(([id, ico, label]) => el('button', {
-      type: 'button',
-      role: 'tab',
-      'aria-selected': subtab === id ? 'true' : 'false',
-      class: `subtab-btn${subtab === id ? ' is-active' : ''}`,
-      onclick: () => {
-        state.configSubtab = id;
-        if (id === 'profile') ensureInterestsProfile(ctx);
-        if (id === 'domain') ensureEvalCases(ctx);
-        actions.rerender();
-      },
-    }, icon(ico, 14, 'subtab-icon'), el('span', null, label))),
+  const toolbar = el('div', { class: 'view-toolbar' },
+    el('div', { class: 'config-subtabs', role: 'tablist', 'aria-label': '研究方向子页面' },
+      subtabs.map(([id, ico, label]) => el('button', {
+        type: 'button',
+        role: 'tab',
+        'aria-selected': subtab === id ? 'true' : 'false',
+        class: `subtab-btn${subtab === id ? ' is-active' : ''}`,
+        onclick: () => {
+          state.configSubtab = id;
+          if (id === 'profile') ensureInterestsProfile(ctx);
+          if (id === 'domain') ensureEvalCases(ctx);
+          actions.rerender();
+        },
+      }, icon(ico, 14, 'subtab-icon'), el('span', null, label))),
+    ),
+    renderConfigSaveActions(ctx),
   );
 
   let body;
@@ -314,7 +333,7 @@ export function renderConfigView(root, ctx) {
   }
 
   const validationBanner = renderConfigValidationBanner(ctx);
-  root.replaceChildren(...[header, validationBanner, subtabBar, body].filter(Boolean));
+  setChildren(root, toolbar, validationBanner, body);
 }
 
 function renderProfileOverview(draft, markDirty, ctx) {
@@ -326,21 +345,44 @@ function renderProfileOverview(draft, markDirty, ctx) {
   const profile = state.interestsProfile;
   const topics = Array.isArray(profile?.topics) ? profile.topics : [];
 
-  const sourceTogglePanel = el('section', { class: 'panel' },
-    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
-      el('div', null,
-        el('h2', { class: 'panel-title' }, '兴趣信号来源开关'),
-        el('p', { class: 'panel-desc' }, '勾选后点击右上角「保存配置」生效；三类来源相互独立。'),
+  const sourceTogglePanel = el('section', { class: 'panel', style: { padding: '11px 15px' } },
+    el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' } },
+      el('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px 18px' } },
+        el('span', { class: 'field-label' }, '兴趣信号来源'),
+        el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' } },
+          el('input', {
+            type: 'checkbox',
+            checked: ints.use_manual_seeds !== false,
+            onchange: (e) => { ints.use_manual_seeds = e.target.checked; markDirty(); },
+          }),
+          el('span', null, '手动正负种子'),
+        ),
+        el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' } },
+          el('input', {
+            type: 'checkbox',
+            checked: ints.use_zotero !== false,
+            onchange: (e) => { ints.use_zotero = e.target.checked; markDirty(); },
+          }),
+          el('span', null, 'Zotero 集合种子'),
+        ),
+        el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' } },
+          el('input', {
+            type: 'checkbox',
+            checked: ints.use_feedback !== false,
+            onchange: (e) => { ints.use_feedback = e.target.checked; markDirty(); },
+          }),
+          el('span', null, '收件箱点赞 / 踩反馈'),
+        ),
       ),
       el('div', { class: 'view-actions' },
         profile?.zotero_web_configured
-          ? el('span', { class: 'badge badge-ok' }, 'Zotero Web API 已配置')
+          ? el('span', { class: 'badge badge-ok' }, 'Zotero Web API 已配')
           : null,
         el('button', {
           type: 'button',
           class: 'btn btn-secondary btn-xs',
           onclick: () => actions.navigate('zotero'),
-        }, '配置 Zotero 种子'),
+        }, 'Zotero 映射'),
         el('button', {
           type: 'button',
           class: 'btn btn-ghost btn-xs',
@@ -349,65 +391,33 @@ function renderProfileOverview(draft, markDirty, ctx) {
         }, state.loading.interestsProfile ? '刷新中…' : '刷新画像'),
       ),
     ),
-    el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '18px' } },
-      el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', cursor: 'pointer' } },
-        el('input', {
-          type: 'checkbox',
-          checked: ints.use_manual_seeds !== false,
-          onchange: (e) => { ints.use_manual_seeds = e.target.checked; markDirty(); actions.rerender(); },
-        }),
-        el('span', null, '手动正负种子 (positive / negative)'),
-      ),
-      el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', cursor: 'pointer' } },
-        el('input', {
-          type: 'checkbox',
-          checked: ints.use_zotero !== false,
-          onchange: (e) => { ints.use_zotero = e.target.checked; markDirty(); actions.rerender(); },
-        }),
-        el('span', null, 'Zotero 集合种子'),
-      ),
-      el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', cursor: 'pointer' } },
-        el('input', {
-          type: 'checkbox',
-          checked: ints.use_feedback !== false,
-          onchange: (e) => { ints.use_feedback = e.target.checked; markDirty(); actions.rerender(); },
-        }),
-        el('span', null, '收件箱点赞 / 踩反馈'),
-      ),
-    ),
   );
 
   let cardsBody;
   if (state.errors.interestsProfile && !profile) {
-    cardsBody = el('div', { class: 'banner banner-err', style: { marginTop: '16px' } },
+    cardsBody = el('div', { class: 'banner banner-err', style: { marginTop: '12px' } },
       el('span', null, `加载兴趣画像失败：${state.errors.interestsProfile}`),
       el('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => ensureInterestsProfile(ctx, true) }, '重试'),
     );
   } else if (state.loading.interestsProfile && !profile) {
-    cardsBody = el('section', { class: 'panel' }, el('p', { class: 'meta-muted' }, '正在汇总各子方向兴趣画像…'));
+    cardsBody = el('section', { class: 'panel', style: { marginTop: '12px' } }, el('p', { class: 'meta-muted', style: { margin: '0' } }, '正在汇总各子方向兴趣画像…'));
   } else if (topics.length === 0) {
-    cardsBody = el('section', { class: 'panel' },
+    cardsBody = el('section', { class: 'panel', style: { marginTop: '12px' } },
       el('div', { class: 'empty-state' },
         el('h3', null, '暂无子方向画像'),
-        el('p', null, '先在「子方向编辑」添加至少一个研究子方向。'),
+        el('p', null, '可在「子方向编辑」中添加研究子方向。'),
       ),
     );
   } else {
-    cardsBody = el('div', {
-      class: 'profile-grid',
-      style: {
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
-        gap: '14px',
-        marginTop: '16px',
-      },
-    }, topics.map((t) => renderProfileCard(t, ctx)));
+    cardsBody = el('div', { class: 'profile-grid', style: { marginTop: '12px' } },
+      topics.map((t) => renderProfileCard(t, draft, ctx)),
+    );
   }
 
   return el('div', null, sourceTogglePanel, cardsBody);
 }
 
-function renderProfileCard(t, ctx) {
+function renderProfileCard(t, draft, ctx) {
   const { state, actions } = ctx;
   const isOpen = state.expandedProfileTopics.has(t.id);
   const manualPos = Array.isArray(t.manual_positive) ? t.manual_positive : [];
@@ -421,44 +431,44 @@ function renderProfileCard(t, ctx) {
   const negCount = manualNeg.length + zNeg.length;
   const feedbacks = [...fbPos, ...fbNeg];
 
-  return el('section', { class: 'panel profile-card', style: { marginTop: '0', display: 'flex', flexDirection: 'column', gap: '10px' } },
-    el('div', { class: 'job-head' },
-      el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+  return el('section', { class: 'profile-card' },
+    el('div', { class: 'job-head', style: { gap: '6px' } },
+      el('div', { style: { display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap', minWidth: '0' } },
         el('span', { class: 'badge badge-accent' }, t.direction || '未分类'),
-        el('strong', { style: { fontSize: '15px' } }, t.name || t.id),
+        el('strong', { style: { fontSize: '14.5px', lineHeight: '1.35', overflowWrap: 'anywhere' } }, t.name || t.id),
       ),
-      el('span', { class: 'mono meta-muted' }, t.id),
+      el('span', { class: 'mono meta-muted', style: { fontSize: '11.5px', flexShrink: '0' } }, t.id),
     ),
 
     t.description
-      ? el('p', { class: 'meta-muted', style: { margin: '0', lineHeight: '1.5' } }, t.description)
-      : el('p', { class: 'meta-muted', style: { margin: '0', fontStyle: 'italic' } }, '未填写英文语义描述'),
+      ? el('p', { class: 'meta-muted', style: { margin: '0', lineHeight: '1.52', overflowWrap: 'anywhere' } }, t.description)
+      : el('p', { class: 'meta-muted', style: { margin: '0', fontStyle: 'italic' } }, '未填写语义描述'),
 
-    queries.length > 0 ? el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
-      queries.map((q) => el('span', { class: 'badge mono' }, q)),
+    queries.length > 0 ? el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '5px', minWidth: '0' } },
+      queries.map((q) => el('code', { class: 'query-tag' }, q)),
     ) : null,
 
-    // 4 crisp counters
-    el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '8px' } },
-      el('div', { class: 'stat-cell', style: { padding: '8px 10px' } },
-        el('div', { class: 'stat-label' }, '手动正种子'),
-        el('div', { class: 'stat-value num', style: { fontSize: '15px' } }, String(manualPos.length)),
+    // Clean borderless 4-column metric bar (no nested card boxes, no orphan character wrap)
+    el('div', { class: 'profile-metrics' },
+      el('div', { class: 'profile-metric' },
+        el('span', { class: 'profile-metric-label' }, '正种子'),
+        el('span', { class: 'profile-metric-val' }, String(manualPos.length)),
       ),
-      el('div', { class: 'stat-cell', style: { padding: '8px 10px' } },
-        el('div', { class: 'stat-label' }, 'Zotero 种子'),
-        el('div', { class: 'stat-value num', style: { fontSize: '15px' } }, String(zPos.length)),
+      el('div', { class: 'profile-metric' },
+        el('span', { class: 'profile-metric-label' }, 'Zotero'),
+        el('span', { class: 'profile-metric-val' }, String(zPos.length)),
       ),
-      el('div', { class: 'stat-cell', style: { padding: '8px 10px' } },
-        el('div', { class: 'stat-label' }, '负种子'),
-        el('div', { class: 'stat-value num', style: { fontSize: '15px' } }, String(negCount)),
+      el('div', { class: 'profile-metric' },
+        el('span', { class: 'profile-metric-label' }, '负样本'),
+        el('span', { class: 'profile-metric-val' }, String(negCount)),
       ),
-      el('div', { class: 'stat-cell', style: { padding: '8px 10px' } },
-        el('div', { class: 'stat-label' }, '反馈'),
-        el('div', { class: 'stat-value num', style: { fontSize: '15px' } }, `+${fbPos.length} / -${fbNeg.length}`),
+      el('div', { class: 'profile-metric' },
+        el('span', { class: 'profile-metric-label' }, '反馈'),
+        el('span', { class: 'profile-metric-val' }, `+${fbPos.length} / -${fbNeg.length}`),
       ),
     ),
 
-    el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '2px' } },
+    el('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
       el('button', {
         type: 'button',
         class: 'btn btn-ghost btn-xs',
@@ -467,47 +477,48 @@ function renderProfileCard(t, ctx) {
           else state.expandedProfileTopics.add(t.id);
           actions.rerender();
         },
-      }, isOpen ? '收起种子与反馈明细' : '展开种子与反馈明细'),
+      }, isOpen ? '收起明细 ▴' : '种子与反馈明细 ▾'),
       el('button', {
         type: 'button',
         class: 'btn btn-ghost btn-xs',
         onclick: () => {
           state.configSubtab = 'topics';
-          state.expandedTopicKeys.add(t.id);
+          const matchObj = (draft?.topics || []).find((item) => item.id === t.id);
+          if (matchObj) state.expandedTopicKeys.add(getTopicUid(matchObj));
           actions.rerender();
         },
-      }, '编辑子方向'),
+      }, '编辑'),
     ),
 
-    isOpen ? el('div', { style: { paddingTop: '10px', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '12.5px' } },
+    isOpen ? el('div', { style: { paddingTop: '8px', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '12px' } },
       manualPos.length > 0 ? el('div', null,
-        el('div', { class: 'field-label', style: { marginBottom: '4px' } }, `手动正种子 (${manualPos.length})`),
-        el('div', { style: { display: 'flex', flexDirection: 'column', gap: '3px' } },
+        el('div', { class: 'field-label', style: { marginBottom: '3px', fontSize: '11.5px' } }, `手动正种子 (${manualPos.length})`),
+        el('div', { style: { display: 'flex', flexDirection: 'column', gap: '2px' } },
           manualPos.map((s) => {
             const label = s && typeof s === 'object' ? [s.id, s.title].filter(Boolean).join(' · ') : String(s);
-            return el('div', { class: 'mono meta-muted' }, label);
+            return el('div', { class: 'mono meta-muted', style: { overflowWrap: 'anywhere' } }, label);
           }),
         ),
       ) : null,
 
       (zPos.length > 0 || zNeg.length > 0) ? el('div', null,
-        el('div', { class: 'field-label', style: { marginBottom: '4px' } }, `Zotero 种子 (+${zPos.length} / -${zNeg.length})`),
-        zPos.length > 0 ? el('div', { class: 'mono meta-muted' }, `正：${zPos.slice(0, 12).join(', ')}${zPos.length > 12 ? ` 等 ${zPos.length} 条` : ''}`) : null,
-        zNeg.length > 0 ? el('div', { class: 'mono meta-muted' }, `负：${zNeg.slice(0, 12).join(', ')}${zNeg.length > 12 ? ` 等 ${zNeg.length} 条` : ''}`) : null,
+        el('div', { class: 'field-label', style: { marginBottom: '3px', fontSize: '11.5px' } }, `Zotero 种子 (+${zPos.length} / -${zNeg.length})`),
+        zPos.length > 0 ? el('div', { class: 'mono meta-muted', style: { overflowWrap: 'anywhere' } }, `正：${zPos.slice(0, 12).join(', ')}${zPos.length > 12 ? ` 等 ${zPos.length} 条` : ''}`) : null,
+        zNeg.length > 0 ? el('div', { class: 'mono meta-muted', style: { overflowWrap: 'anywhere' } }, `负：${zNeg.slice(0, 12).join(', ')}${zNeg.length > 12 ? ` 等 ${zNeg.length} 条` : ''}`) : null,
       ) : null,
 
       manualNeg.length > 0 ? el('div', null,
-        el('div', { class: 'field-label', style: { marginBottom: '4px' } }, `手动负样本 (${manualNeg.length})`),
-        el('div', { class: 'meta-muted' },
+        el('div', { class: 'field-label', style: { marginBottom: '3px', fontSize: '11.5px' } }, `手动负样本 (${manualNeg.length})`),
+        el('div', { class: 'meta-muted', style: { overflowWrap: 'anywhere' } },
           manualNeg.map((s) => (s && typeof s === 'object' ? [s.id, s.title].filter(Boolean).join(' · ') : String(s))).join('；'),
         ),
       ) : null,
 
       el('div', null,
-        el('div', { class: 'field-label', style: { marginBottom: '4px' } }, `反馈记录 (${feedbacks.length})`),
+        el('div', { class: 'field-label', style: { marginBottom: '3px', fontSize: '11.5px' } }, `反馈记录 (${feedbacks.length})`),
         feedbacks.length === 0
           ? el('p', { class: 'meta-muted', style: { margin: '0' } }, '暂无收件箱反馈。')
-          : el('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+          : el('div', { style: { display: 'flex', flexDirection: 'column', gap: '5px' } },
               feedbacks.map((fb) => {
                 const isPos = Number(fb.label) > 0;
                 return el('div', {
@@ -516,16 +527,16 @@ function renderProfileCard(t, ctx) {
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     gap: '8px',
-                    padding: '6px 8px',
+                    padding: '5px 8px',
                     background: 'var(--surface-subtle)',
                     borderRadius: 'var(--radius-sm)',
                   },
                 },
-                  el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: '0' } },
+                  el('div', { style: { display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', minWidth: '0' } },
                     el('span', { class: `badge ${isPos ? 'badge-ok' : 'badge-err'}` }, isPos ? '+' : '-'),
                     fb.reason ? el('span', { class: 'badge' }, fb.reason) : null,
                     fb.scope === 'personal' ? el('span', { class: 'badge' }, '仅本机') : null,
-                    el('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, fb.title || fb.s2_ref || fb.key),
+                    el('span', { style: { overflowWrap: 'anywhere' } }, fb.title || fb.s2_ref || fb.key),
                   ),
                   el('button', {
                     type: 'button',
@@ -535,7 +546,7 @@ function renderProfileCard(t, ctx) {
                         await api.deleteFeedback(fb.key);
                         actions.toast('已撤销该条反馈', 'ok');
                         await ensureInterestsProfile(ctx, true);
-                        if (typeof actions.loadPapers === 'function') actions.loadPapers(true);
+                        actions.loadPapers?.(true, true);
                       } catch (err) {
                         actions.toast(`撤销失败：${err.message}`, 'err');
                       }
@@ -578,7 +589,7 @@ function renderTopicsEditor(draft, markDirty, ctx) {
         class: 'btn btn-primary btn-sm',
         onclick: () => {
           const newId = `topic_${Date.now().toString(36)}`;
-          topics.push({
+          const newTopic = {
             id: newId,
             direction: filterDir || directions[0] || '新研究方向',
             name: '新建子方向',
@@ -586,8 +597,9 @@ function renderTopicsEditor(draft, markDirty, ctx) {
             description: '',
             positive: [],
             negative: [],
-          });
-          state.expandedTopicKeys.add(newId);
+          };
+          topics.push(newTopic);
+          state.expandedTopicKeys.add(getTopicUid(newTopic));
           markDirty();
           actions.rerender();
         },
@@ -600,8 +612,8 @@ function renderTopicsEditor(draft, markDirty, ctx) {
           el('p', null, '至少需要保留一个子方向以供检索和排序。'),
         )
       : el('div', null, visible.map(({ t, idx }) => {
-          const expandKey = t.id || `idx-${idx}`;
-          const isOpen = state.expandedTopicKeys.has(expandKey);
+          const expandKey = getTopicUid(t);
+          const isOpen = state.expandedTopicKeys.has(expandKey) || state.expandedTopicKeys.has(t.id);
           const posList = Array.isArray(t.positive) ? t.positive : [];
           const negList = Array.isArray(t.negative) ? t.negative : [];
 
@@ -720,7 +732,7 @@ function renderTopicsEditor(draft, markDirty, ctx) {
                     ? el('p', { class: 'meta-muted' }, '暂无正种子')
                     : posList.map((seed, si) => {
                         const isObj = seed && typeof seed === 'object';
-                        return el('div', { class: 'kv-row', style: { gridTemplateColumns: '140px 1fr auto' } },
+                        return el('div', { class: 'seed-kv-row' },
                           el('input', {
                             type: 'text',
                             class: 'input input-sm mono',
@@ -1263,7 +1275,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
             min: '1',
             class: 'input input-sm num',
             value: String(journals.lookback_days ?? 10),
-            oninput: (e) => { journals.lookback_days = Number(e.target.value || 10); markDirty(); },
+            oninput: (e) => { setNumberValue(journals, 'lookback_days', e.target.value, 1); markDirty(); },
           }),
         ),
         el('div', { class: 'field', style: { marginBottom: '0' } },
@@ -1273,7 +1285,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
             min: '1',
             class: 'input input-sm num',
             value: String(journals.max_pages ?? 3),
-            oninput: (e) => { journals.max_pages = Number(e.target.value || 3); markDirty(); },
+            oninput: (e) => { setNumberValue(journals, 'max_pages', e.target.value, 1); markDirty(); },
           }),
         ),
       ),
@@ -1294,7 +1306,27 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
       ) : null,
 
       Object.entries(issns).map(([jName, jIssn]) => {
+        let currentName = jName;
         const valid = !jIssn || ISSN_RE.test(String(jIssn).trim());
+        const hintEl = el('div', {
+          class: 'field-hint',
+          style: { color: 'var(--err)', display: valid ? 'none' : 'block' },
+        }, 'ISSN 格式应为 XXXX-XXXX');
+        const issnInput = el('input', {
+          type: 'text',
+          class: 'input input-sm mono',
+          style: valid ? null : { borderColor: 'var(--err)' },
+          value: String(jIssn || ''),
+          placeholder: '1524-9050',
+          oninput: (e) => {
+            const val = e.target.value.trim();
+            issns[currentName] = val;
+            const ok = !val || ISSN_RE.test(val);
+            issnInput.style.borderColor = ok ? '' : 'var(--err)';
+            hintEl.style.display = ok ? 'none' : 'block';
+            markDirty();
+          },
+        });
         return el('div', { class: 'kv-row' },
           el('input', {
             type: 'text',
@@ -1302,29 +1334,19 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
             value: jName,
             onchange: (e) => {
               const next = e.target.value.trim();
-              if (!next || next === jName) return;
-              const val = issns[jName];
-              delete issns[jName];
+              if (!next || next === currentName) return;
+              const val = issns[currentName];
+              delete issns[currentName];
               issns[next] = val;
+              currentName = next;
               markDirty();
-              actions.rerender();
             },
           }),
-          el('div', null,
-            el('input', {
-              type: 'text',
-              class: 'input input-sm mono',
-              style: valid ? null : { borderColor: 'var(--err)' },
-              value: String(jIssn || ''),
-              placeholder: '1524-9050',
-              oninput: (e) => { issns[jName] = e.target.value.trim(); markDirty(); },
-            }),
-            !valid ? el('div', { class: 'field-hint', style: { color: 'var(--err)' } }, 'ISSN 格式应为 XXXX-XXXX') : null,
-          ),
+          el('div', null, issnInput, hintEl),
           el('button', {
             type: 'button',
             class: 'btn btn-danger btn-xs',
-            onclick: () => { delete issns[jName]; markDirty(); actions.rerender(); },
+            onclick: () => { delete issns[currentName]; markDirty(); actions.rerender(); },
           }, '删除'),
         );
       }),
@@ -1380,34 +1402,37 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
         ),
       ),
 
-      Object.entries(feeds).map(([fName, fUrl]) => el('div', { class: 'kv-row' },
-        el('input', {
-          type: 'text',
-          class: 'input input-sm',
-          value: fName,
-          onchange: (e) => {
-            const next = e.target.value.trim();
-            if (!next || next === fName) return;
-            const val = feeds[fName];
-            delete feeds[fName];
-            feeds[next] = val;
-            markDirty();
-            actions.rerender();
-          },
-        }),
-        el('input', {
-          type: 'url',
-          class: 'input input-sm mono',
-          value: String(fUrl || ''),
-          placeholder: 'https://...',
-          oninput: (e) => { feeds[fName] = e.target.value.trim(); markDirty(); },
-        }),
-        el('button', {
-          type: 'button',
-          class: 'btn btn-danger btn-xs',
-          onclick: () => { delete feeds[fName]; markDirty(); actions.rerender(); },
-        }, '删除'),
-      )),
+      Object.entries(feeds).map(([fName, fUrl]) => {
+        let currentFeedName = fName;
+        return el('div', { class: 'kv-row' },
+          el('input', {
+            type: 'text',
+            class: 'input input-sm',
+            value: fName,
+            onchange: (e) => {
+              const next = e.target.value.trim();
+              if (!next || next === currentFeedName) return;
+              const val = feeds[currentFeedName];
+              delete feeds[currentFeedName];
+              feeds[next] = val;
+              currentFeedName = next;
+              markDirty();
+            },
+          }),
+          el('input', {
+            type: 'url',
+            class: 'input input-sm mono',
+            value: String(fUrl || ''),
+            placeholder: 'https://...',
+            oninput: (e) => { feeds[currentFeedName] = e.target.value.trim(); markDirty(); },
+          }),
+          el('button', {
+            type: 'button',
+            class: 'btn btn-danger btn-xs',
+            onclick: () => { delete feeds[currentFeedName]; markDirty(); actions.rerender(); },
+          }, '删除'),
+        );
+      }),
 
       el('div', { class: 'kv-row', style: { marginTop: '10px', paddingTop: '10px', borderTop: '1px solid var(--border)' } },
         el('input', {
@@ -1461,7 +1486,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
             min: '1',
             class: 'input input-sm num',
             value: String(ranking.top_k ?? 40),
-            oninput: (e) => { ranking.top_k = Number(e.target.value || 40); markDirty(); },
+            oninput: (e) => { setNumberValue(ranking, 'top_k', e.target.value, 1); markDirty(); },
           }),
         ),
         el('div', { class: 'field' },
@@ -1472,7 +1497,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
             min: '1',
             class: 'input input-sm num',
             value: String(ranking.top_n ?? 12),
-            oninput: (e) => { ranking.top_n = Number(e.target.value || 12); markDirty(); },
+            oninput: (e) => { setNumberValue(ranking, 'top_n', e.target.value, 1); markDirty(); },
           }),
         ),
         el('div', { class: 'field' },
@@ -1485,7 +1510,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
             step: '0.5',
             class: 'input input-sm num',
             value: String(ranking.min_relevance ?? 5),
-            oninput: (e) => { ranking.min_relevance = Number(e.target.value || 0); markDirty(); },
+            oninput: (e) => { setNumberValue(ranking, 'min_relevance', e.target.value, 0, 10, true); markDirty(); },
           }),
         ),
         el('div', { class: 'field', style: { marginBottom: '0' } },
@@ -1496,7 +1521,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
             min: '0',
             class: 'input input-sm num',
             value: String(ranking.exploration_slots ?? 1),
-            oninput: (e) => { ranking.exploration_slots = Number(e.target.value || 0); markDirty(); },
+            oninput: (e) => { setNumberValue(ranking, 'exploration_slots', e.target.value, 0); markDirty(); },
           }),
         ),
         el('div', { class: 'field', style: { marginBottom: '0' } },
@@ -1507,7 +1532,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
             min: '0',
             class: 'input input-sm num',
             value: String(ranking.per_direction_min ?? 1),
-            oninput: (e) => { ranking.per_direction_min = Number(e.target.value || 0); markDirty(); },
+            oninput: (e) => { setNumberValue(ranking, 'per_direction_min', e.target.value, 0); markDirty(); },
           }),
         ),
         el('div', { class: 'field', style: { marginBottom: '0' } },
@@ -1520,7 +1545,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
             step: '0.05',
             class: 'input input-sm num',
             value: String(ranking.mmr_lambda ?? 0.72),
-            oninput: (e) => { ranking.mmr_lambda = Number(e.target.value || 0.72); markDirty(); },
+            oninput: (e) => { setNumberValue(ranking, 'mmr_lambda', e.target.value, 0, 1, true); markDirty(); },
           }),
         ),
       ),
@@ -1641,11 +1666,13 @@ function renderSubscriptionPlanCard(ctx) {
     ['每周一 08:30', '30 0 * * 1'],
   ];
 
+  const summaryEl = el('p', { id: 'ops-schedule-summary', class: 'panel-desc' }, formatSchedulePolicySummary(draft));
+
   return el('section', { class: 'panel' },
     el('div', { class: 'panel-head' },
       el('div', null,
         titleWithIcon('clock', '订阅计划'),
-        el('p', { class: 'panel-desc' }, formatSchedulePolicySummary(draft)),
+        summaryEl,
       ),
       renderConfigSaveActions(ctx, '保存计划'),
     ),
@@ -1692,7 +1719,9 @@ function renderSubscriptionPlanCard(ctx) {
             onchange: (e) => {
               sch.cron = buildUtcCronFromBeijing(parsed.freq, e.target.value);
               markDirty();
-              actions.rerender();
+              summaryEl.textContent = formatSchedulePolicySummary(draft);
+              const cronEl = document.getElementById('ops-sch-cron');
+              if (cronEl) cronEl.value = sch.cron;
             },
           }) : null,
         ),
@@ -1907,25 +1936,7 @@ export function renderOpsView(root, ctx) {
   jobs.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
   const recentOpsJobs = jobs.filter((j) => ['run', 'schedule', 'github_ci'].includes(j.kind)).slice(0, 6);
 
-  const notifyMode = state.opsNotifyMode || state.preferences?.default_notify || 'none';
-
-  const header = el('div', { class: 'view-header' },
-    el('div', null, titleWithIcon('play', '运行与计划', 'h1', 'view-title')),
-    el('div', { class: 'view-actions' },
-      el('button', {
-        type: 'button',
-        class: 'btn btn-secondary btn-sm',
-        disabled: state.loading.github || state.loading.runs,
-        onclick: () => {
-          actions.loadOverview(true);
-          actions.loadRuns(true);
-          actions.loadGitHub();
-          actions.loadJobs(true);
-          if (!state.configDirty) actions.loadConfig(true);
-        },
-      }, '刷新状态'),
-    ),
-  );
+  const notifyMode = state.opsNotifyMode || state.preferences?.default_notify || 'auto';
 
   // Section 1: 订阅计划
   const planSection = renderSubscriptionPlanCard(ctx);
@@ -1938,6 +1949,18 @@ export function renderOpsView(root, ctx) {
         el('span', { class: `badge ${schedEnabled ? 'badge-ok' : ''}` },
           `本机定时：${schedEnabled ? '已开启' : '未开启'}`),
       ),
+      el('button', {
+        type: 'button',
+        class: 'btn btn-ghost btn-xs',
+        disabled: state.loading.github || state.loading.runs,
+        onclick: () => {
+          actions.loadOverview(true);
+          actions.loadRuns(true);
+          actions.loadGitHub(true);
+          actions.loadJobs(true);
+          if (!state.configDirty) actions.loadConfig(true);
+        },
+      }, '刷新状态'),
     ),
     el('div', { class: 'grid-2', style: { marginBottom: '10px' } },
       el('div', { class: 'field', style: { marginBottom: '0' } },
@@ -1959,7 +1982,7 @@ export function renderOpsView(root, ctx) {
           id: 'ops-notify-mode',
           class: 'select select-sm',
           value: notifyMode,
-          onchange: (e) => { state.opsNotifyMode = e.target.value; actions.rerender(); },
+          onchange: (e) => { state.opsNotifyMode = e.target.value; },
         },
           el('option', { value: 'none' }, '仅写入收件箱（不发飞书）'),
           el('option', { value: 'feishu' }, '写入收件箱并推送飞书'),
@@ -1972,15 +1995,16 @@ export function renderOpsView(root, ctx) {
         type: 'button',
         class: 'btn btn-primary btn-sm',
         onclick: () => {
-          if (notifyMode === 'feishu' && !window.confirm('立即运行并推送到飞书？')) return;
-          handleTriggerRun(false, notifyMode, ctx);
+          const activeNotify = state.opsNotifyMode || state.preferences?.default_notify || 'auto';
+          if (activeNotify === 'feishu' && !window.confirm('立即运行并推送到飞书？')) return;
+          handleTriggerRun(false, activeNotify, ctx);
         },
       }, '立即运行'),
       el('button', {
         type: 'button',
         class: 'btn btn-secondary btn-sm',
         title: '只抓取和评分，不写历史也不发飞书',
-        onclick: () => handleTriggerRun(true, notifyMode, ctx),
+        onclick: () => handleTriggerRun(true, state.opsNotifyMode || state.preferences?.default_notify || 'auto', ctx),
       }, '试运行'),
       el('button', {
         type: 'button',
@@ -1988,8 +2012,6 @@ export function renderOpsView(root, ctx) {
         onclick: () => handleToggleSchedule(!schedEnabled, ctx),
       }, schedEnabled ? '关闭本机定时' : '开启本机定时'),
     ),
-    el('p', { class: 'ops-hint', style: { margin: '10px 0 0' } },
-      '纯本地模式（不配飞书）也可直接运行或开启本机定时；若同时开启云端定时，仅在云端超时未完成时补跑。'),
   );
 
   const controlsGrid = el('div', { class: 'grid-2 ops-controls', style: { marginTop: '16px' } },
@@ -2099,7 +2121,7 @@ export function renderOpsView(root, ctx) {
         ),
   );
 
-  root.replaceChildren(...[header, planSection, controlsGrid, jobsPanel, runsPanel].filter(Boolean));
+  setChildren(root, planSection, controlsGrid, jobsPanel, runsPanel);
 }
 
 async function handleTriggerRun(dryRun, notifyMode, ctx) {
@@ -2241,11 +2263,6 @@ export function renderSettingsView(root, ctx) {
     );
   }
 
-  const header = el('div', { class: 'view-header' },
-    el('div', null, titleWithIcon('settings', '系统设置', 'h1', 'view-title')),
-    headerAction,
-  );
-
   const subtabs = [
     ['secrets', 'key', '密钥与通知'],
     ['storage', 'sliders', '存储与偏好'],
@@ -2253,30 +2270,33 @@ export function renderSettingsView(root, ctx) {
     ['workspaces', 'workspace', '工作空间'],
   ];
 
-  const subtabBar = el('div', { class: 'config-subtabs', role: 'tablist' },
-    subtabs.map(([id, ico, label]) => el('button', {
-      type: 'button',
-      role: 'tab',
-      'aria-selected': subtab === id ? 'true' : 'false',
-      class: `subtab-btn${subtab === id ? ' is-active' : ''}`,
-      onclick: () => {
-        state.settingsSubtab = id;
-        if (id === 'secrets' && !state.secrets) actions.loadSecrets();
-        if (id === 'storage') {
-          if (!state.configDraft) actions.loadConfig();
-          ensurePreferences(ctx);
-          ensureMaintenanceStats(ctx);
-        }
-        if (id === 'github') {
-          ensureGitHubAccounts(ctx);
-          if (!state.githubCI && !state.loading.github) actions.loadGitHub();
-        }
-        if (id === 'workspaces') {
-          ensureWorkspaces(ctx);
-        }
-        actions.rerender();
-      },
-    }, icon(ico, 14, 'subtab-icon'), el('span', null, label))),
+  const toolbar = el('div', { class: 'view-toolbar' },
+    el('div', { class: 'config-subtabs', role: 'tablist', 'aria-label': '系统设置子页面' },
+      subtabs.map(([id, ico, label]) => el('button', {
+        type: 'button',
+        role: 'tab',
+        'aria-selected': subtab === id ? 'true' : 'false',
+        class: `subtab-btn${subtab === id ? ' is-active' : ''}`,
+        onclick: () => {
+          state.settingsSubtab = id;
+          if (id === 'secrets' && !state.secrets) actions.loadSecrets();
+          if (id === 'storage') {
+            if (!state.configDraft) actions.loadConfig();
+            ensurePreferences(ctx);
+            ensureMaintenanceStats(ctx);
+          }
+          if (id === 'github') {
+            ensureGitHubAccounts(ctx);
+            if (!state.githubLoadedOnce && !state.loading.github) actions.loadGitHub();
+          }
+          if (id === 'workspaces') {
+            ensureWorkspaces(ctx);
+          }
+          actions.rerender();
+        },
+      }, icon(ico, 14, 'subtab-icon'), el('span', null, label))),
+    ),
+    headerAction,
   );
 
   let body;
@@ -2285,7 +2305,7 @@ export function renderSettingsView(root, ctx) {
   else if (subtab === 'github') body = renderGitHubSettingsTab(ctx);
   else body = renderWorkspacesTab(ctx);
 
-  root.replaceChildren(...[header, subtabBar, body].filter(Boolean));
+  setChildren(root, toolbar, body);
 }
 
 // ---------- Settings Subtab 1: 密钥与通知 ----------
@@ -2422,53 +2442,37 @@ function renderSecretsEditor(ctx) {
   }, `${text} ↗`);
 
   const allKeys = Object.keys(vals);
-  const readyBadge = (ok, yesText, noText, warn = false) => el('span', {
-    class: `badge ${ok ? 'badge-ok' : (warn ? 'badge-warn' : '')}`,
-  }, ok ? yesText : noText);
-
   const ghHasFeishu = Boolean(ghSecrets && ghSecrets.has('FEISHU_WEBHOOK'));
   const ghHasLlm = Boolean(ghSecrets && ghSecrets.has('LLM_API_KEY'));
   const checkingCloud = Boolean(state.loading.secretsCloud && !data.github_checked);
 
-  // 1. Compact Environment Readiness Strip
-  const readinessPanel = el('section', { class: 'panel', style: { padding: '14px 18px' } },
-    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
-      el('div', null,
-        titleWithIcon('shield', '环境状态'),
-        el('p', { class: 'panel-desc' },
-          `${ready.os || '未知系统'} · Python ${ready.python || '未知'} · 密钥仅写入本机 .env（已列入 .gitignore）`),
+  // 1. De-boxed single-row Environment Readiness Strip
+  const readinessPanel = el('section', { class: 'panel', style: { padding: '10px 15px' } },
+    el('div', { class: 'status-strip' },
+      el('span', { class: 'status-strip-item' },
+        el('span', { class: `dot ${ready.python_ok !== false ? 'dot-ok' : 'dot-warn'}` }),
+        el('span', { class: 'status-strip-label' }, `Python ${ready.python || '3.12+'}`),
+        el('span', { class: 'meta-muted' }, ready.os || ''),
       ),
-    ),
-    el('div', { class: 'readiness-grid' },
-      el('div', { class: 'readiness-item' },
-        el('strong', null, 'Python 环境'),
-        readyBadge(ready.python_ok !== false, `Python ${ready.python || '3.12+'}`, '建议 Python 3.12+', true),
+      el('span', { class: 'status-strip-item' },
+        el('span', { class: `dot ${(ready.feishu_webhook || ghHasFeishu) ? 'dot-ok' : 'dot-muted'}` }),
+        el('span', { class: 'status-strip-label' }, '飞书'),
+        el('span', { class: 'meta-muted' },
+          ready.feishu_webhook
+            ? (ready.feishu_secret ? '本机已配（含签名）' : '本机已配')
+            : ghHasFeishu ? '云端已配' : (checkingCloud ? '检查中…' : '未配置')),
       ),
-      el('div', { class: 'readiness-item' },
-        el('strong', null, '飞书机器人'),
-        ready.feishu_webhook
-          ? el('span', { class: 'badge badge-ok' }, ready.feishu_secret ? '本机已配（含签名）' : '本机已配')
-          : ghHasFeishu
-            ? el('span', { class: 'badge badge-ok' }, '云端已配置')
-            : checkingCloud
-              ? el('span', { class: 'badge' }, '检查中…')
-              : el('span', { class: 'badge' }, '未配置（纯本地可选）'),
+      el('span', { class: 'status-strip-item' },
+        el('span', { class: `dot ${(ready.llm_api_key || ghHasLlm) ? 'dot-ok' : 'dot-muted'}` }),
+        el('span', { class: 'status-strip-label' }, 'LLM 精审'),
+        el('span', { class: 'meta-muted' },
+          ready.llm_api_key ? '本机已配' : ghHasLlm ? '云端已配' : (checkingCloud ? '检查中…' : '未配置')),
       ),
-      el('div', { class: 'readiness-item' },
-        el('strong', null, 'LLM 精审'),
-        ready.llm_api_key
-          ? el('span', { class: 'badge badge-ok' }, '本机已配置')
-          : ghHasLlm
-            ? el('span', { class: 'badge badge-ok' }, '云端已配置')
-            : checkingCloud
-              ? el('span', { class: 'badge' }, '检查中…')
-              : el('span', { class: 'badge' }, '未配置（启发式打分）'),
-      ),
-      el('div', { class: 'readiness-item' },
-        el('strong', null, 'GitHub CLI (gh)'),
-        checkingCloud
-          ? el('span', { class: 'badge' }, '检查中…')
-          : readyBadge(ready.gh_authed, '已登录', ready.gh_installed ? '未登录（纯本地可忽略）' : '未安装（纯本地可忽略）'),
+      el('span', { class: 'status-strip-item' },
+        el('span', { class: `dot ${ready.gh_authed ? 'dot-ok' : 'dot-muted'}` }),
+        el('span', { class: 'status-strip-label' }, 'GitHub CLI'),
+        el('span', { class: 'meta-muted' },
+          checkingCloud ? '检查中…' : (ready.gh_authed ? '已登录' : (ready.gh_installed ? '未登录' : '未安装'))),
       ),
     ),
   );
@@ -2499,7 +2503,10 @@ function renderSecretsEditor(ctx) {
         type: 'button',
         class: 'btn btn-primary btn-sm',
         disabled: state.secretsSaving,
-        onclick: () => saveGroup(['FEISHU_WEBHOOK', 'FEISHU_SECRET'], '已保存飞书配置到本机 .env'),
+        onclick: () => saveGroup(
+          ['FEISHU_WEBHOOK', 'FEISHU_SECRET', 'FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_RECEIVE_ID', 'FEISHU_RECEIVE_ID_TYPE'],
+          '已保存飞书配置到本机 .env',
+        ),
       }, state.secretsSaving ? '保存中…' : '保存飞书配置'),
       el('button', {
         type: 'button',
@@ -2835,17 +2842,17 @@ function renderStorageAndPreferencesTab(ctx) {
                 value: prefsDraft.inbox_density || 'comfortable',
                 onchange: (e) => { prefsDraft.inbox_density = e.target.value; },
               },
-                el('option', { value: 'comfortable' }, '适中（comfortable）'),
-                el('option', { value: 'compact' }, '紧凑（compact）'),
+                el('option', { value: 'comfortable' }, '适中（三栏完整摘要与评价）'),
+                el('option', { value: 'compact' }, '紧凑（单行高密度列表）'),
               ),
             ),
             el('div', { class: 'field' },
-              el('label', { class: 'field-label', for: 'pref-actor' }, '本机操作者名称 (actor_name)'),
+              el('label', { class: 'field-label', for: 'pref-actor' }, '本机操作者名称'),
               el('input', {
                 id: 'pref-actor',
                 type: 'text',
                 class: 'input',
-                placeholder: '用于区分多人共享仓库时的反馈来源',
+                placeholder: '多人共享仓库时用于区分反馈来源',
                 value: prefsDraft.actor_name || '',
                 oninput: (e) => { prefsDraft.actor_name = e.target.value; },
               }),
@@ -2858,8 +2865,8 @@ function renderStorageAndPreferencesTab(ctx) {
                 value: prefsDraft.feedback_scope || 'shared',
                 onchange: (e) => { prefsDraft.feedback_scope = e.target.value; },
               },
-                el('option', { value: 'shared' }, '同步给共享仓库 (shared)'),
-                el('option', { value: 'personal' }, '仅本机生效 (personal)'),
+                el('option', { value: 'shared' }, '同步给共享仓库'),
+                el('option', { value: 'personal' }, '仅本机生效'),
               ),
             ),
             el('div', { class: 'field' },
@@ -3046,7 +3053,7 @@ function renderGitHubProxy(ctx) {
 function renderGitHubSettingsTab(ctx) {
   const { state, actions } = ctx;
   ensureGitHubAccounts(ctx);
-  if (!state.githubProxy && !state.loading.github) {
+  if (!state.githubLoadedOnce && !state.loading.github) {
     actions.loadGitHub();
   }
 

@@ -1,5 +1,5 @@
 import {
-  api, el, icon, deepClone, safeUrl, formatTime, copyText, triggerBlobDownload,
+  api, el, setChildren, deepClone, safeUrl, formatTime, copyText, triggerBlobDownload,
   isJobActive, jobKindLabel, jobStatusInfo,
 } from './api.js';
 
@@ -16,7 +16,7 @@ function hasOwn(obj, key) {
 }
 
 // =========================================================================
-// Page 2: 下载管理（通道状态、批量入队、任务诊断、已下载文件维护）
+// Page 2: 下载管理（通道状态条、批量入队、任务诊断、已下载文件维护）
 // =========================================================================
 
 async function ensureDownloadStats(ctx, force = false) {
@@ -26,19 +26,6 @@ async function ensureDownloadStats(ctx, force = false) {
       return actions.loadDownloadStats(force);
     }
     return undefined;
-  }
-  if (!force && (state.downloadStats || state.loading.downloadStats || state.errors.downloadStats)) {
-    return undefined;
-  }
-  state.loading.downloadStats = true;
-  try {
-    state.downloadStats = await api.getDownloadStats();
-    state.errors.downloadStats = null;
-  } catch (err) {
-    state.errors.downloadStats = err.message;
-  } finally {
-    state.loading.downloadStats = false;
-    actions.rerender(true);
   }
   return undefined;
 }
@@ -114,13 +101,28 @@ export function renderDownloadsView(root, ctx) {
     return true;
   });
 
-  const header = el('div', { class: 'view-header' },
-    el('div', null,
-      el('h1', { class: 'view-title title-with-icon' },
-        icon('download', 19, 'title-icon'),
-        el('span', null, '下载管理'),
-      ),
-      stats.dir ? el('p', { class: 'view-subtitle mono' }, `保存路径：${stats.dir}`) : null,
+  // Top action toolbar (no duplicate H1)
+  const filesTabLabel = `已下载文件 (${files.length}${stats.total_bytes != null ? ` · ${formatBytes(stats.total_bytes)}` : ''})`;
+  const toolbar = el('div', { class: 'view-toolbar' },
+    el('div', { class: 'config-subtabs', role: 'tablist', 'aria-label': '下载视图' },
+      el('button', {
+        type: 'button',
+        role: 'tab',
+        'aria-selected': subtab === 'queue' ? 'true' : 'false',
+        class: `subtab-btn${subtab === 'queue' ? ' is-active' : ''}`,
+        onclick: () => { state.downloadSubtab = 'queue'; actions.rerender(); },
+      }, `任务队列 (${jobs.length})`),
+      el('button', {
+        type: 'button',
+        role: 'tab',
+        'aria-selected': subtab === 'files' ? 'true' : 'false',
+        class: `subtab-btn${subtab === 'files' ? ' is-active' : ''}`,
+        onclick: () => {
+          state.downloadSubtab = 'files';
+          ensureDownloadStats(ctx, !state.downloadStats);
+          actions.rerender();
+        },
+      }, filesTabLabel),
     ),
     el('div', { class: 'view-actions' },
       el('button', {
@@ -134,7 +136,7 @@ export function renderDownloadsView(root, ctx) {
             actions.toast(`打开下载目录失败：${err.message}`, 'err');
           }
         },
-      }, '打开下载目录'),
+      }, '打开目录'),
       el('button', {
         type: 'button',
         class: 'btn btn-secondary btn-sm',
@@ -142,7 +144,7 @@ export function renderDownloadsView(root, ctx) {
           state.settingsSubtab = 'storage';
           actions.navigate('settings');
         },
-      }, '修改下载目录'),
+      }, '目录设置'),
       downloadedKeys.length > 0 ? el('button', {
         type: 'button',
         class: 'btn btn-secondary btn-sm',
@@ -155,7 +157,7 @@ export function renderDownloadsView(root, ctx) {
             actions.toast(`导出 RIS 失败：${err.message}`, 'err');
           }
         },
-      }, `导出已下载 RIS (${downloadedKeys.length})`) : null,
+      }, `导出 RIS (${downloadedKeys.length})`) : null,
       el('button', {
         type: 'button',
         class: 'btn btn-secondary btn-sm',
@@ -168,36 +170,28 @@ export function renderDownloadsView(root, ctx) {
     ),
   );
 
-  // Download Providers Status Strip
+  // De-boxed single-row Download Providers Status Strip
   const providerStrip = providers.length > 0
-    ? el('section', { class: 'panel', style: { padding: '14px 18px' } },
-        el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
-          el('div', null,
-            el('h2', { class: 'panel-title' }, '下载通道状态'),
-            el('p', { class: 'panel-desc' }, '按启用顺序依次尝试；开放获取与校园网直连由本机直接完成，无需 Ego Lite。'),
-          ),
-        ),
-        el('div', { class: 'grid-3' },
+    ? el('section', { class: 'panel', style: { padding: '10px 15px' } },
+        el('div', { class: 'status-strip' },
+          el('span', { class: 'field-label', style: { marginRight: '4px' } }, '下载通道'),
           providers.map((p) => {
             const isOptional = p.id === 'nature_downloader';
-            const availCls = p.available ? 'badge-ok' : (isOptional ? '' : 'badge-warn');
-            const availText = p.available ? '可用' : (isOptional ? '可选未配置' : '当前不可用');
-            return el('div', { class: 'readiness-item' },
-              el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' } },
-                el('strong', null, p.label || p.id),
-                el('div', { style: { display: 'flex', gap: '4px', flexWrap: 'wrap' } },
-                  el('span', { class: `badge ${p.enabled ? 'badge-accent' : ''}` }, p.enabled ? '已启用' : '未启用'),
-                  el('span', { class: `badge ${availCls}` }, availText),
-                ),
-              ),
-              p.note ? el('div', { class: 'meta-muted', style: { fontSize: '12px' } }, p.note) : null,
+            const dotCls = p.available ? 'dot-ok' : (isOptional ? 'dot-muted' : 'dot-warn');
+            const stateLabel = !p.enabled
+              ? '未启用'
+              : (p.available ? '可用' : (isOptional ? '未安装' : '不可用'));
+            return el('span', { class: 'status-strip-item', title: p.note || '' },
+              el('span', { class: `dot ${dotCls}` }),
+              el('span', { class: 'status-strip-label' }, p.label || p.id),
+              el('span', { class: 'meta-muted' }, stateLabel),
             );
           }),
         ),
       )
     : (state.errors.downloadStats
         ? el('div', { class: 'banner banner-warn' },
-            el('span', null, `读取下载通道与文件统计失败：${state.errors.downloadStats}`),
+            el('span', null, `读取下载通道统计失败：${state.errors.downloadStats}`),
             el('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => ensureDownloadStats(ctx, true) }, '重试'),
           )
         : null);
@@ -205,80 +199,53 @@ export function renderDownloadsView(root, ctx) {
   // Batch target submission panel
   const targetDraft = state.downloadTargetsDraft || '';
   const submitBox = el('section', { class: 'panel' },
-    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
-      el('div', null,
-        el('h2', { class: 'panel-title' }, '添加下载'),
-        el('p', { class: 'panel-desc' }, '每行填一个 DOI、arXiv ID 或题名。'),
+    el('div', { class: 'panel-head', style: { marginBottom: '8px' } },
+      el('h2', { class: 'panel-title' }, '添加下载任务'),
+      el('div', { class: 'paper-actions-group' },
+        el('button', {
+          type: 'button',
+          class: 'btn btn-ghost btn-xs',
+          onclick: () => {
+            state.downloadTargetsDraft = '';
+            actions.rerender();
+          },
+        }, '清空'),
+        el('button', {
+          type: 'button',
+          class: 'btn btn-primary btn-sm',
+          onclick: async () => {
+            const lines = (state.downloadTargetsDraft || '')
+              .split(/\r?\n/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            if (!lines.length) {
+              actions.toast('请先输入至少一条 DOI、arXiv ID 或题名', 'warn');
+              return;
+            }
+            try {
+              const res = await api.postFetch({ targets: lines });
+              const newJobs = Array.isArray(res.jobs) ? res.jobs : (res.id ? [res] : []);
+              actions.trackJobs(newJobs);
+              state.downloadTargetsDraft = '';
+              state.downloadSubtab = 'queue';
+              actions.toast(`已入队 ${lines.length} 条下载目标`, 'ok');
+              await actions.loadJobs(true, true);
+            } catch (err) {
+              actions.toast(`提交下载失败：${err.message}`, 'err');
+            }
+          },
+        }, '提交下载'),
       ),
     ),
-    el('div', { class: 'field', style: { marginBottom: '10px' } },
-      el('textarea', {
-        id: 'fetch-targets-input',
-        'aria-label': '下载目标',
-        class: 'textarea mono',
-        placeholder: '10.1016/j.trc.2025.105487\narXiv:2408.04821',
-        value: targetDraft,
-        oninput: (e) => { state.downloadTargetsDraft = e.target.value; },
-      }),
-    ),
-    el('div', { class: 'paper-actions-group' },
-      el('button', {
-        type: 'button',
-        class: 'btn btn-primary btn-sm',
-        onclick: async () => {
-          const lines = (state.downloadTargetsDraft || '')
-            .split(/\r?\n/)
-            .map((s) => s.trim())
-            .filter(Boolean);
-          if (!lines.length) {
-            actions.toast('请先输入至少一条 DOI、arXiv ID 或题名', 'warn');
-            return;
-          }
-          try {
-            const res = await api.postFetch({ targets: lines });
-            const newJobs = Array.isArray(res.jobs) ? res.jobs : (res.id ? [res] : []);
-            actions.trackJobs(newJobs);
-            state.downloadTargetsDraft = '';
-            state.downloadSubtab = 'queue';
-            actions.toast(`已入队 ${lines.length} 条下载目标`, 'ok');
-            await actions.loadJobs(true);
-          } catch (err) {
-            actions.toast(`提交下载失败：${err.message}`, 'err');
-          }
-        },
-      }, '提交下载任务'),
-      el('button', {
-        type: 'button',
-        class: 'btn btn-ghost btn-sm',
-        onclick: () => {
-          state.downloadTargetsDraft = '';
-          actions.rerender();
-        },
-      }, '清空'),
-    ),
-  );
-
-  // Sub-tabs: 任务队列 | 已下载文件
-  const filesTabLabel = `已下载文件 (${files.length}${stats.total_bytes != null ? ` · ${formatBytes(stats.total_bytes)}` : ''})`;
-  const subtabBar = el('div', { class: 'config-subtabs', role: 'tablist', style: { marginTop: '16px' } },
-    el('button', {
-      type: 'button',
-      role: 'tab',
-      'aria-selected': subtab === 'queue' ? 'true' : 'false',
-      class: `subtab-btn${subtab === 'queue' ? ' is-active' : ''}`,
-      onclick: () => { state.downloadSubtab = 'queue'; actions.rerender(); },
-    }, `任务队列 (${jobs.length})`),
-    el('button', {
-      type: 'button',
-      role: 'tab',
-      'aria-selected': subtab === 'files' ? 'true' : 'false',
-      class: `subtab-btn${subtab === 'files' ? ' is-active' : ''}`,
-      onclick: () => {
-        state.downloadSubtab = 'files';
-        ensureDownloadStats(ctx, !state.downloadStats);
-        actions.rerender();
-      },
-    }, filesTabLabel),
+    el('textarea', {
+      id: 'fetch-targets-input',
+      'aria-label': '下载目标（每行一个 DOI、arXiv ID 或题名）',
+      class: 'textarea mono',
+      rows: '2',
+      placeholder: '每行输入一个 DOI、arXiv ID 或论文题名，如：10.1016/j.trc.2025.105487',
+      value: targetDraft,
+      oninput: (e) => { state.downloadTargetsDraft = e.target.value; },
+    }),
   );
 
   let mainPanel;
@@ -286,23 +253,22 @@ export function renderDownloadsView(root, ctx) {
     mainPanel = renderDownloadedFilesPanel(files, stats, ctx);
   } else {
     const filterTabs = [
-      ['all', '全部任务'],
-      ['fetch', '仅 PDF 下载'],
+      ['all', '全部'],
+      ['fetch', '仅 PDF'],
       ['active', '进行中'],
       ['attention', '待认证 / 失败'],
     ];
 
-    mainPanel = el('section', { class: 'panel', style: { marginTop: '0' } },
+    mainPanel = el('section', { class: 'panel' },
       el('div', { class: 'panel-head' },
-        el('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
+        el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
           el('h2', { class: 'panel-title' }, '任务记录'),
-          el('span', { class: 'meta-muted num' }, `共 ${filteredJobs.length} 条`),
+          el('span', { class: 'meta-muted num' }, `${filteredJobs.length} 条`),
         ),
-        el('div', { class: 'paper-actions-group' },
-          ...filterTabs.map(([id, label]) => el('button', {
+        el('div', { class: 'segmented', role: 'group', 'aria-label': '任务筛选' },
+          filterTabs.map(([id, label]) => el('button', {
             type: 'button',
-            class: `subtab-btn${filterMode === id ? ' is-active' : ''}`,
-            style: { padding: '4px 10px', fontSize: '12.5px' },
+            class: `segmented-btn${filterMode === id ? ' is-active' : ''}`,
             onclick: () => { state.downloadFilter = id; actions.rerender(); },
           }, label)),
         ),
@@ -313,14 +279,14 @@ export function renderDownloadsView(root, ctx) {
       ) : null,
       filteredJobs.length === 0
         ? el('div', { class: 'empty-state' },
-            el('h3', null, '暂无任务'),
-            el('p', null, '粘贴论文标识，或从收件箱添加。'),
+            el('h3', null, '暂无任务记录'),
+            el('p', null, '可在上方输入 DOI / arXiv ID，或从收件箱提交 PDF 下载。'),
           )
         : el('div', null, filteredJobs.map((job) => renderJobRow(job, ctx))),
     );
   }
 
-  root.replaceChildren(...[header, providerStrip, submitBox, subtabBar, mainPanel].filter(Boolean));
+  setChildren(root, toolbar, providerStrip, submitBox, mainPanel);
 }
 
 function renderDownloadedFilesPanel(files, stats, ctx) {
@@ -343,17 +309,17 @@ function renderDownloadedFilesPanel(files, stats, ctx) {
       const res = await api.postMaintenanceClean('downloads', olderThanDays);
       actions.toast(`已清理 ${res.deleted_count || 0} 个文件，释放 ${formatBytes(res.freed_bytes || 0)}`, 'ok');
       await ensureDownloadStats(ctx, true);
-      if (typeof actions.loadPapers === 'function') actions.loadPapers(true);
+      actions.loadPapers?.(true, true);
     } catch (err) {
       actions.toast(`清理失败：${err.message}`, 'err');
     }
   };
 
-  return el('section', { class: 'panel', style: { marginTop: '0' } },
+  return el('section', { class: 'panel' },
     el('div', { class: 'panel-head' },
-      el('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
+      el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
         el('h2', { class: 'panel-title' }, '已下载 PDF'),
-        el('span', { class: 'meta-muted num' }, `${visible.length} 个文件 · ${formatBytes(stats.total_bytes || 0)}`),
+        el('span', { class: 'meta-muted num' }, `${visible.length} 个 · ${formatBytes(stats.total_bytes || 0)}`),
       ),
       el('div', { class: 'paper-actions-group' },
         el('input', {
@@ -364,14 +330,13 @@ function renderDownloadedFilesPanel(files, stats, ctx) {
           placeholder: '搜索标题、DOI 或来源…',
           value: state.downloadedFilesQuery || '',
           oninput: (e) => {
-            const pos = e.target.selectionStart;
+            if (e.isComposing) return;
             state.downloadedFilesQuery = e.target.value;
             actions.rerender();
-            const inp = document.getElementById('downloaded-files-search');
-            if (inp) {
-              inp.focus();
-              try { inp.setSelectionRange(pos, pos); } catch { /* ignore */ }
-            }
+          },
+          oncompositionend: (e) => {
+            state.downloadedFilesQuery = e.target.value;
+            actions.rerender();
           },
         }),
         files.length > 0 ? el('button', {
@@ -383,24 +348,24 @@ function renderDownloadedFilesPanel(files, stats, ctx) {
           type: 'button',
           class: 'btn btn-danger btn-sm',
           onclick: () => cleanDownloads(null),
-        }, '清理全部缓存') : null,
+        }, '清空缓存') : null,
       ),
     ),
 
     state.loading.downloadStats && files.length === 0
-      ? el('p', { class: 'meta-muted' }, '正在扫描已下载文件…')
+      ? el('p', { class: 'meta-muted', style: { margin: '0' } }, '正在扫描已下载文件…')
       : visible.length === 0
         ? el('div', { class: 'empty-state' },
             el('h3', null, files.length === 0 ? '暂无已下载文件' : '没有匹配的文件'),
-            el('p', null, files.length === 0 ? '从收件箱或上方输入框提交下载后，文件会保存在本地目录。' : '尝试更换搜索关键词。'),
+            el('p', null, files.length === 0 ? '提交 PDF 下载后，校验通过的文件会保存在此处。' : '尝试更换搜索关键词。'),
           )
         : el('div', null, visible.map((f) => {
             const title = f.title || f.paper?.title || f.key || '未命名 PDF';
             return el('div', { class: 'job-row' },
               el('div', { class: 'job-head' },
                 el('div', { style: { minWidth: '0', flex: '1 1 360px' } },
-                  el('div', { style: { fontWeight: '550', color: 'var(--ink)' } }, title),
-                  el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '4px' } },
+                  el('div', { style: { fontWeight: '550', color: 'var(--ink)', overflowWrap: 'anywhere' } }, title),
+                  el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '3px' } },
                     f.source ? el('span', { class: 'badge badge-accent' }, f.source) : null,
                     el('span', { class: 'meta-muted num' }, formatBytes(f.size_bytes)),
                     f.pages ? el('span', { class: 'meta-muted num' }, `${f.pages} 页`) : null,
@@ -430,7 +395,7 @@ function renderDownloadedFilesPanel(files, stats, ctx) {
                         const res = await api.deleteDownload(f.key);
                         actions.toast(res.deleted ? `已删除（释放 ${formatBytes(res.freed_bytes || 0)}）` : '记录已移除', 'ok');
                         await ensureDownloadStats(ctx, true);
-                        if (typeof actions.loadPapers === 'function') actions.loadPapers(true);
+                        actions.loadPapers?.(true, true);
                       } catch (err) {
                         actions.toast(`删除失败：${err.message}`, 'err');
                       }
@@ -443,11 +408,39 @@ function renderDownloadedFilesPanel(files, stats, ctx) {
   );
 }
 
+function formatJobResultSummary(job) {
+  const r = job?.result;
+  if (!r || typeof r !== 'object') return null;
+  if (job.kind === 'git_pull') {
+    const rev = r.revision ? String(r.revision).slice(0, 7) : '';
+    const updated = Array.isArray(r.updated) ? r.updated : [];
+    const parts = [
+      updated.length > 0 ? `更新 ${updated.length} 个文件（${updated.slice(0, 3).join('、')}${updated.length > 3 ? '…' : ''}）` : '已是最新，无新增数据',
+      rev ? `版本 ${rev}` : '',
+    ].filter(Boolean);
+    return parts.join(' · ');
+  }
+  if (job.kind === 'git_sync') {
+    return r.pushed === false ? '无待推送更改' : `已同步到远端${r.revision ? ` (${String(r.revision).slice(0, 7)})` : ''}`;
+  }
+  if (job.kind === 'eval' && r.total != null) {
+    return `通过 ${r.passed ?? 0} / ${r.total}${r.failed ? `（失败 ${r.failed} 项）` : ''}`;
+  }
+  if (job.kind === 'zotero_sync' && r.items != null) {
+    return `已导出 ${r.items} 条文献清单`;
+  }
+  if (job.kind === 'adhoc_search' && r.search_id) {
+    return `检索完成（记录 #${r.search_id}）`;
+  }
+  return null;
+}
+
 function renderJobRow(job, ctx) {
   const { state, actions } = ctx;
   const active = isJobActive(job);
   const stInfo = jobStatusInfo(job.status);
   const items = extractResultItems(job.result);
+  const summaryText = items.length === 0 ? formatJobResultSummary(job) : null;
   const logExpanded = state.expandedJobLogs.has(job.id);
   const logText = Array.isArray(job.log) ? job.log.join('\n') : (job.log || '');
 
@@ -457,6 +450,7 @@ function renderJobRow(job, ctx) {
         active ? el('span', { class: 'job-spinner', 'aria-hidden': 'true' }) : null,
         el('strong', null, jobKindLabel(job.kind)),
         el('span', { class: `badge ${stInfo.cls}` }, stInfo.label),
+        summaryText ? el('span', { class: 'meta-muted num' }, summaryText) : null,
         el('span', { class: 'mono meta-muted', title: '任务编号' }, `#${job.id}`),
         el('span', { class: 'meta-muted num' }, formatTime(job.created_at)),
       ),
@@ -469,22 +463,22 @@ function renderJobRow(job, ctx) {
             else state.expandedJobLogs.add(job.id);
             actions.rerender();
           },
-        }, logExpanded ? '收起日志' : '查看日志') : null,
+        }, logExpanded ? '收起日志' : '日志') : null,
         el('button', {
           type: 'button',
           class: 'btn btn-ghost btn-xs',
           onclick: () => actions.refreshSingleJob(job.id),
-        }, '刷新状态'),
+        }, '刷新'),
       ),
     ),
 
-    job.error ? el('div', { class: 'banner banner-err', style: { marginTop: '10px', marginBottom: '0' } },
+    job.error ? el('div', { class: 'banner banner-err', style: { marginTop: '8px', marginBottom: '0' } },
       el('span', null, job.error),
     ) : null,
 
-    items.length > 0 ? el('div', { style: { marginTop: '10px' } },
+    items.length > 0 ? el('div', { style: { marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '6px' } },
       items.map((item) => renderJobResultItem(item, ctx)),
-    ) : (job.result && typeof job.result === 'object' && Object.keys(job.result).length > 0
+    ) : (!summaryText && job.result && typeof job.result === 'object' && Object.keys(job.result).length > 0
       ? el('div', { class: 'paper-citation-box mono', style: { marginTop: '8px' } }, JSON.stringify(job.result, null, 2))
       : null),
 
@@ -538,10 +532,10 @@ function renderJobResultItem(item, ctx) {
 
   return el('div', {
     style: {
-      padding: '10px 12px',
-      background: 'var(--surface-subtle)',
-      borderRadius: 'var(--radius-md)',
-      marginTop: '6px',
+      padding: '8px 11px',
+      background: 'var(--surface-hover)',
+      borderLeft: '2px solid var(--border-strong)',
+      borderRadius: '0 var(--radius-sm) var(--radius-sm) 0',
     },
   },
     el('div', {
@@ -554,16 +548,16 @@ function renderJobResultItem(item, ctx) {
       },
     },
       el('div', { style: { minWidth: '0', flex: '1 1 280px' } },
-        el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+        el('div', { style: { display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' } },
           st ? el('span', { class: `badge ${st.cls}` }, st.label) : null,
-          el('span', { style: { fontWeight: '500' } }, title),
+          el('span', { style: { fontWeight: '500', overflowWrap: 'anywhere' } }, title),
         ),
-        (item.path || item.source || item.pages || item.reason || item.message) ? el('div', { class: 'meta-muted', style: { marginTop: '3px' } },
+        (item.path || item.source || item.pages || item.reason || item.message) ? el('div', { class: 'meta-muted', style: { marginTop: '2px', overflowWrap: 'anywhere' } },
           [
-            item.source ? `来源：${item.source}` : null,
+            item.source ? `来源 ${item.source}` : null,
             item.pages ? `${item.pages} 页` : null,
             item.reason || item.message || null,
-            item.path ? `路径：${item.path}` : null,
+            item.path ? item.path : null,
           ].filter(Boolean).join(' · '),
         ) : null,
       ),
@@ -588,7 +582,7 @@ function renderJobResultItem(item, ctx) {
           href: authUrl,
           target: '_blank',
           rel: 'noopener noreferrer',
-        }, '前往校园网认证') : null,
+        }, '校园网认证 ↗') : null,
         ...accessBtns.map((b) => {
           const u = safeUrl(b?.url);
           return u ? el('a', {
@@ -609,7 +603,7 @@ function renderJobResultItem(item, ctx) {
               actions.toast(err.message, 'err');
             }
           },
-        }, '导出 RIS') : null,
+        }, 'RIS') : null,
         needsRetry && retryPayload ? el('button', {
           type: 'button',
           class: 'btn btn-primary btn-xs',
@@ -619,18 +613,18 @@ function renderJobResultItem(item, ctx) {
               const newJobs = Array.isArray(res.jobs) ? res.jobs : (res.id ? [res] : []);
               actions.trackJobs(newJobs);
               actions.toast('已重新提交下载任务', 'ok');
-              await actions.loadJobs(true);
+              await actions.loadJobs(true, true);
             } catch (err) {
               actions.toast(`重试失败：${err.message}`, 'err');
             }
           },
-        }, '重试下载') : null,
+        }, '重试') : null,
       ),
     ),
     attempts.length > 0
       ? (needsRetry
           ? renderAttemptsList(attempts)
-          : el('details', { class: 'ops-advanced', style: { marginTop: '6px' } },
+          : el('details', { class: 'ops-advanced', style: { marginTop: '5px' } },
               el('summary', null, `通道尝试记录 (${attempts.length})`),
               renderAttemptsList(attempts),
             ))
@@ -639,7 +633,7 @@ function renderJobResultItem(item, ctx) {
 }
 
 // =========================================================================
-// Page 3: Zotero 集成（本机集合树、去重与正/负种子解耦、Web API 状态）
+// Page 3: Zotero 集成
 // =========================================================================
 
 function buildZoteroTree(collections) {
@@ -752,14 +746,14 @@ export function renderZoteroView(root, ctx) {
   const z = state.zotero;
 
   if (state.loading.zotero && !z) {
-    root.replaceChildren(
-      el('div', { class: 'panel' }, el('p', { class: 'meta-muted' }, '正在扫描本机 Zotero 集合树…')),
+    setChildren(root,
+      el('div', { class: 'panel' }, el('p', { class: 'meta-muted', style: { margin: '0' } }, '正在扫描本机 Zotero 集合树…')),
     );
     return;
   }
 
   if (state.errors.zotero && !z) {
-    root.replaceChildren(
+    setChildren(root,
       el('div', { class: 'banner banner-err' },
         el('span', null, `读取 Zotero 状态失败：${state.errors.zotero}`),
         el('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => actions.loadZotero(true) }, '重试'),
@@ -773,14 +767,35 @@ export function renderZoteroView(root, ctx) {
   const topics = Array.isArray(state.config?.topics) ? state.config.topics : [];
   const webApi = z?.web_api || {};
 
-  const header = el('div', { class: 'view-header' },
-    el('div', null,
-      el('h1', { class: 'view-title title-with-icon' },
-        icon('folder', 19, 'title-icon'),
-        el('span', null, 'Zotero'),
+  const markZoteroDirty = () => {
+    state.zoteroDirty = true;
+    actions.updateNavBadges();
+  };
+
+  // Compact connection status + action bar (single row, no duplicate H1)
+  const toolbar = el('div', { class: 'view-toolbar' },
+    el('div', { class: 'status-strip' },
+      el('span', { class: 'status-strip-item' },
+        el('span', { class: `dot ${z?.local_error ? 'dot-warn' : 'dot-ok'}` }),
+        el('span', { class: 'status-strip-label' }, '本机 Zotero'),
+        el('span', { class: 'meta-muted' }, z?.local_error ? '未检测到本机库' : `${collections.length} 个集合${z?.manifest_at ? ` · 上次导出 ${formatTime(z.manifest_at)}` : ''}`),
+      ),
+      el('span', { class: 'status-strip-item' },
+        el('span', { class: `dot ${webApi.enabled && webApi.configured ? 'dot-ok' : (webApi.configured ? 'dot-warn' : 'dot-muted')}` }),
+        el('span', { class: 'status-strip-label' }, '云端 Web API'),
+        el('span', { class: 'meta-muted' }, webApi.enabled && webApi.configured ? '已启用' : (webApi.configured ? '密钥已配未启用' : '未配置')),
+        el('button', {
+          type: 'button',
+          class: 'btn btn-ghost btn-xs',
+          onclick: () => {
+            state.settingsSubtab = 'secrets';
+            actions.navigate('settings');
+          },
+        }, '配置'),
       ),
     ),
     el('div', { class: 'view-actions' },
+      state.zoteroDirty ? el('span', { class: 'badge badge-warn' }, '未同步更改') : null,
       el('button', {
         type: 'button',
         class: 'btn btn-secondary btn-sm',
@@ -796,51 +811,15 @@ export function renderZoteroView(root, ctx) {
     ),
   );
 
-  // Connection Status Bar: two independent modes
-  const statusBar = el('div', { class: 'grid-2', style: { marginBottom: '16px' } },
-    el('section', { class: 'panel', style: { marginTop: '0' } },
-      el('div', { class: 'panel-head', style: { marginBottom: '8px' } },
-        el('h2', { class: 'panel-title' }, '本机 Zotero（Local API / sqlite 只读）'),
-        z?.local_error
-          ? el('span', { class: 'badge badge-warn' }, '未检测到本机库')
-          : el('span', { class: 'badge badge-ok' }, `已读取 ${collections.length} 个集合`),
-      ),
-      z?.local_error
-        ? el('p', { class: 'ops-hint', style: { margin: '0', color: 'var(--warn)' } }, z.local_error)
-        : el('p', { class: 'ops-hint', style: { margin: '0' } },
-            z?.manifest_at
-              ? `上次导出脱敏清单：${formatTime(z.manifest_at)}`
-              : '已读取本机集合树，调整右侧规则后点击「保存并导出清单」即可写入 data/zotero_manifest.json。'),
-    ),
-    el('section', { class: 'panel', style: { marginTop: '0' } },
-      el('div', { class: 'panel-head', style: { marginBottom: '8px' } },
-        el('h2', { class: 'panel-title' }, '云端 Zotero Web API'),
-        webApi.enabled && webApi.configured
-          ? el('span', { class: 'badge badge-ok' }, '已启用')
-          : webApi.configured
-            ? el('span', { class: 'badge badge-warn' }, '密钥已配 · config 未启用')
-            : el('span', { class: 'badge' }, '未配置（纯本地可忽略）'),
-      ),
-      el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' } },
-        el('span', { class: 'ops-hint', style: { margin: '0', flex: '1 1 200px' } },
-          '云端 Actions 运行时可通过 Web API 同步库内文献去重与种子。'),
-        el('button', {
-          type: 'button',
-          class: 'btn btn-secondary btn-xs',
-          onclick: () => {
-            state.settingsSubtab = 'secrets';
-            actions.navigate('settings');
-          },
-        }, '系统设置 → 密钥'),
-      ),
-    ),
-  );
+  const localErrorBanner = z?.local_error
+    ? el('div', { class: 'banner banner-warn' }, el('span', null, z.local_error))
+    : null;
 
-  // Sync interval & collapsible gitignore rules
-  const optionsPanel = el('section', { class: 'panel' },
-    el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px', flexWrap: 'wrap' } },
-      el('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
-        el('label', { class: 'field-label', for: 'zotero-auto-sync', style: { margin: '0' } }, '后台自动刷新间隔（分钟）'),
+  // Sync interval & collapsible gitignore rules (persisting open state!)
+  const optionsPanel = el('section', { class: 'panel', style: { padding: '11px 15px' } },
+    el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '14px', flexWrap: 'wrap' } },
+      el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+        el('label', { class: 'field-label', for: 'zotero-auto-sync', style: { margin: '0' } }, '自动刷新间隔（分钟）'),
         el('input', {
           id: 'zotero-auto-sync',
           type: 'number',
@@ -848,33 +827,40 @@ export function renderZoteroView(root, ctx) {
           max: '10080',
           step: '5',
           class: 'input input-sm num',
-          style: { width: '110px' },
+          style: { width: '96px' },
           value: String(draft.auto_sync_minutes ?? 0),
           oninput: (e) => {
             const v = Number(e.target.value);
             draft.auto_sync_minutes = Number.isFinite(v) && v >= 0 ? Math.min(10080, Math.round(v)) : 0;
-            state.zoteroDirty = true;
+            markZoteroDirty();
           },
         }),
         el('span', { class: 'field-hint' }, '0 表示仅手动刷新'),
       ),
     ),
-    el('details', { class: 'ops-advanced', style: { marginTop: '10px' }, open: (draft.exclude || []).length > 0 && collections.length === 0 },
-      el('summary', null, `高级：路径排除规则 (.gitignore 风格${(draft.exclude || []).length ? ` · ${draft.exclude.length} 条` : ''})`),
+    el('details', {
+      class: 'ops-advanced',
+      style: { marginTop: '8px' },
+      open: Boolean(state.zoteroExcludeOpen || ((draft.exclude || []).length > 0 && collections.length === 0)),
+      ontoggle: (e) => {
+        if (e.target.isConnected) state.zoteroExcludeOpen = e.target.open;
+      },
+    },
+      el('summary', null, `路径排除规则 (.gitignore 风格${(draft.exclude || []).length ? ` · ${draft.exclude.length} 条` : ''})`),
       el('div', { style: { marginTop: '8px' } },
         el('textarea', {
           id: 'zotero-exclude-rules',
           'aria-label': '路径排除规则',
           class: 'textarea mono',
-          style: { minHeight: '64px' },
+          style: { minHeight: '60px' },
           placeholder: '每行一条，例如：\nArchive/*\n*临时阅读*',
           value: (draft.exclude || []).join('\n'),
           oninput: (e) => {
             draft.exclude = e.target.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-            state.zoteroDirty = true;
+            markZoteroDirty();
           },
         }),
-        el('span', { class: 'field-hint' }, '命中规则的集合将不参与去重（不影响下方单独配置的兴趣来源）。'),
+        el('span', { class: 'field-hint' }, '命中规则的集合将不参与去重。'),
       ),
     ),
   );
@@ -902,34 +888,30 @@ export function renderZoteroView(root, ctx) {
 
   const treePanel = el('section', { class: 'panel' },
     el('div', { class: 'panel-head' },
-      el('div', { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
-        el('h2', { class: 'panel-title' }, '集合与角色映射'),
-        state.zoteroDirty ? el('span', { class: 'badge badge-warn' }, '未同步更改') : null,
-      ),
+      el('h2', { class: 'panel-title' }, '集合去重与兴趣映射'),
       el('div', { class: 'paper-actions-group' },
         el('input', {
           id: 'zotero-search',
           type: 'search',
           class: 'input input-sm',
-          style: { width: '210px' },
+          style: { width: '200px' },
           placeholder: '筛选集合名称或路径…',
           value: state.zoteroFilter || '',
           oninput: (e) => {
-            const pos = e.target.selectionStart;
+            if (e.isComposing) return;
             state.zoteroFilter = e.target.value;
             actions.rerender();
-            const inp = document.getElementById('zotero-search');
-            if (inp) {
-              inp.focus();
-              try { inp.setSelectionRange(pos, pos); } catch { /* ignore */ }
-            }
+          },
+          oncompositionend: (e) => {
+            state.zoteroFilter = e.target.value;
+            actions.rerender();
           },
         }),
         el('button', {
           type: 'button',
           class: 'btn btn-secondary btn-sm',
           onclick: () => { state.zoteroCollapsed.clear(); actions.rerender(); },
-        }, '全部展开'),
+        }, '展开'),
         el('button', {
           type: 'button',
           class: 'btn btn-secondary btn-sm',
@@ -937,14 +919,14 @@ export function renderZoteroView(root, ctx) {
             collections.forEach((c) => state.zoteroCollapsed.add(c.key));
             actions.rerender();
           },
-        }, '全部折叠'),
+        }, '折叠'),
       ),
     ),
 
     collections.length === 0
       ? el('div', { class: 'empty-state' },
           el('h3', null, '未读取到本机 Zotero 集合'),
-          el('p', null, '确认 ~/Zotero/zotero.sqlite 存在或 Zotero 本地只读服务已开启；若仅使用云端 Web API，请在「系统设置 → 密钥」填写。'),
+          el('p', null, '确认 ~/Zotero/zotero.sqlite 存在或 Zotero 本地只读服务已开启；也可在「系统设置 → 密钥」配置云端 Web API。'),
         )
       : el('div', { class: 'zotero-tree' },
           el('div', { class: 'tree-row tree-row-head' },
@@ -982,8 +964,11 @@ export function renderZoteroView(root, ctx) {
               }, `${role === 'negative' ? '负种子' : '正种子'} → ${topic} (现有配置)`));
             }
 
+            const dedupId = `zot-dedup-${node.key}`;
+            const roleId = `zot-role-${node.key}`;
+
             return el('div', { class: 'tree-row' },
-              el('div', { class: 'tree-node-name', style: { paddingLeft: `${depth * 18}px` } },
+              el('div', { class: 'tree-node-name', style: { paddingLeft: `${Math.min(depth, 5) * 16}px` } },
                 hasChildren
                   ? el('button', {
                       type: 'button',
@@ -1006,8 +991,9 @@ export function renderZoteroView(root, ctx) {
                     : null,
                 ),
               ),
-              el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' } },
+              el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12.5px' } },
                 el('input', {
+                  id: dedupId,
                   type: 'checkbox',
                   checked: dedup,
                   onchange: (e) => {
@@ -1022,13 +1008,14 @@ export function renderZoteroView(root, ctx) {
                         draft.dedup_exclude = [...(draft.dedup_exclude || []), idStr];
                       }
                     }
-                    state.zoteroDirty = true;
+                    markZoteroDirty();
                     actions.rerender();
                   },
                 }),
                 el('span', null, dedup ? '去重' : '不去重'),
               ),
               el('select', {
+                id: roleId,
                 class: 'select select-sm',
                 'aria-label': `${node.name} 兴趣来源`,
                 value: currentSelectVal,
@@ -1055,7 +1042,7 @@ export function renderZoteroView(root, ctx) {
                   } else if (nextRole === 'negative' && nextTopic) {
                     draft.negative_collection_topics[mapKey] = nextTopic;
                   }
-                  state.zoteroDirty = true;
+                  markZoteroDirty();
                   actions.rerender();
                 },
               }, selectChildren),
@@ -1064,7 +1051,7 @@ export function renderZoteroView(root, ctx) {
         ),
   );
 
-  root.replaceChildren(header, statusBar, optionsPanel, treePanel);
+  setChildren(root, toolbar, localErrorBanner, optionsPanel, treePanel);
 }
 
 function hasDescendantMatch(node, q) {
@@ -1092,6 +1079,7 @@ async function handleZoteroSync(ctx) {
       auto_sync_minutes: Number(draft.auto_sync_minutes || 0),
     });
     state.zoteroDirty = false;
+    actions.updateNavBadges();
     actions.trackJobs([job]);
     actions.toast('已提交 Zotero 同步与清单导出任务', 'ok');
   } catch (err) {
@@ -1201,14 +1189,14 @@ export function renderWatchlistView(root, ctx) {
   const wl = state.watchlist;
 
   if (state.loading.watchlist && !wl) {
-    root.replaceChildren(
-      el('div', { class: 'panel' }, el('p', { class: 'meta-muted' }, '正在加载追踪清单与引用动态…')),
+    setChildren(root,
+      el('div', { class: 'panel' }, el('p', { class: 'meta-muted', style: { margin: '0' } }, '正在加载追踪清单与引用动态…')),
     );
     return;
   }
 
   if (state.errors.watchlist && !wl) {
-    root.replaceChildren(
+    setChildren(root,
       el('div', { class: 'banner banner-err' },
         el('span', null, `加载追踪清单失败：${state.errors.watchlist}`),
         el('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => actions.loadWatchlist(true) }, '重试'),
@@ -1222,66 +1210,55 @@ export function renderWatchlistView(root, ctx) {
   const versions = wl?.versions || {};
   const citations = wl?.citations || {};
 
-  const header = el('div', { class: 'view-header' },
-    el('div', null,
-      el('h1', { class: 'view-title title-with-icon' },
-        icon('bookmark', 19, 'title-icon'),
-        el('span', null, '追踪清单'),
-      ),
-      el('p', { class: 'view-subtitle num' }, `论文 ${papers.length} 篇 · 学者 ${authors.length} 位`),
-    ),
-    el('div', { class: 'view-actions' },
-      el('button', {
-        type: 'button',
-        class: 'btn btn-secondary btn-sm',
-        disabled: state.loading.watchlist,
-        onclick: () => actions.loadWatchlist(true),
-      }, '刷新'),
-      el('button', {
-        type: 'button',
-        class: 'btn btn-primary btn-sm',
-        onclick: async () => {
-          try {
-            const job = await api.postWatchlistRefresh();
-            actions.trackJobs([job]);
-            actions.toast('已启动全量引用与发表状态刷新', 'ok');
-          } catch (err) {
-            actions.toast(`启动刷新失败：${err.message}`, 'err');
-          }
-        },
-      }, '全部刷新追踪'),
-    ),
-  );
-
-  // Add paper panel
   const form = state.watchAddForm || (state.watchAddForm = {
     advanced: false, quick: '', title: '', doi: '', arxiv_id: '', openalex_id: '',
   });
+
+  // Single compact top action bar + quick add
   const addPaperPanel = el('section', { class: 'panel' },
-    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
-      el('div', null,
-        el('h2', { class: 'panel-title' }, '添加追踪论文'),
+    el('div', { class: 'panel-head', style: { marginBottom: '8px' } },
+      el('h2', { class: 'panel-title' }, '添加追踪论文'),
+      el('div', { class: 'view-actions' },
+        el('button', {
+          type: 'button',
+          class: 'btn btn-ghost btn-xs',
+          onclick: () => { form.advanced = !form.advanced; actions.rerender(); },
+        }, form.advanced ? '简捷输入' : '详细字段'),
+        el('button', {
+          type: 'button',
+          class: 'btn btn-secondary btn-sm',
+          disabled: state.loading.watchlist,
+          onclick: () => actions.loadWatchlist(true),
+        }, '刷新'),
+        el('button', {
+          type: 'button',
+          class: 'btn btn-primary btn-sm',
+          onclick: async () => {
+            try {
+              const job = await api.postWatchlistRefresh();
+              actions.trackJobs([job]);
+              actions.toast('已启动全量引用与发表状态刷新', 'ok');
+            } catch (err) {
+              actions.toast(`启动刷新失败：${err.message}`, 'err');
+            }
+          },
+        }, '全部刷新引用'),
       ),
-      el('button', {
-        type: 'button',
-        class: 'btn btn-ghost btn-sm',
-        onclick: () => { form.advanced = !form.advanced; actions.rerender(); },
-      }, form.advanced ? '收起字段' : '填写详细字段'),
     ),
     !form.advanced
       ? el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
           el('input', {
             type: 'text',
-            class: 'input',
+            class: 'input input-sm',
             style: { flex: '1 1 320px' },
-            placeholder: '2408.04821、10.1016/j.trc.2025.105487 或论文标题',
+            placeholder: '输入 arXiv ID（如 2408.04821）、DOI 或论文标题后按回车',
             value: form.quick,
             oninput: (e) => { form.quick = e.target.value; },
             onkeydown: (e) => { if (e.key === 'Enter') handleAddWatchPaper(ctx); },
           }),
           el('button', {
             type: 'button',
-            class: 'btn btn-primary',
+            class: 'btn btn-primary btn-sm',
             onclick: () => handleAddWatchPaper(ctx),
           }, '加入追踪'),
         )
@@ -1336,7 +1313,6 @@ export function renderWatchlistView(root, ctx) {
         ),
   );
 
-  // Tracked papers list
   const papersPanel = el('section', { class: 'panel' },
     el('div', { class: 'panel-head' },
       el('h2', { class: 'panel-title' }, '已追踪论文'),
@@ -1350,19 +1326,17 @@ export function renderWatchlistView(root, ctx) {
       : el('div', null, papers.map((wp) => renderWatchedPaperRow(wp, versions, citations, ctx))),
   );
 
-  // Tracked authors panel
   const authorsPanel = el('section', { class: 'panel' },
-    el('div', { class: 'panel-head' },
-      el('div', null,
-        el('h2', { class: 'panel-title' }, '追踪学者 ID'),
-      ),
+    el('div', { class: 'panel-head', style: { marginBottom: '8px' } },
+      el('h2', { class: 'panel-title' }, '追踪学者 ID'),
+      el('span', { class: 'meta-muted num' }, `${authors.length} 位`),
     ),
-    el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '12px' } },
+    el('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' } },
       el('input', {
         type: 'text',
         class: 'input input-sm mono',
         style: { flex: '1 1 280px' },
-        placeholder: 'A5023888391、0000-0002-xxxx-xxxx 或 S2:123456',
+        placeholder: 'OpenAlex A5023888391、ORCID 0000-0002-... 或 S2:123456',
         value: state.watchAuthorInput || '',
         oninput: (e) => { state.watchAuthorInput = e.target.value; },
         onkeydown: (e) => { if (e.key === 'Enter') handleAddAuthor(authors, ctx); },
@@ -1371,17 +1345,17 @@ export function renderWatchlistView(root, ctx) {
         type: 'button',
         class: 'btn btn-secondary btn-sm',
         onclick: () => handleAddAuthor(authors, ctx),
-      }, '添加作者 ID'),
+      }, '添加学者'),
     ),
     authors.length === 0
-      ? el('p', { class: 'meta-muted' }, '暂未配置追踪学者 ID。')
-      : el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px' } },
-          authors.map((a) => el('span', { class: 'badge', style: { padding: '4px 8px' } },
+      ? el('p', { class: 'meta-muted', style: { margin: '0' } }, '暂未配置追踪学者 ID。')
+      : el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
+          authors.map((a) => el('span', { class: 'badge', style: { padding: '3px 8px' } },
             el('span', { class: 'mono' }, String(a)),
             el('button', {
               type: 'button',
               class: 'btn btn-ghost btn-xs',
-              style: { height: '18px', padding: '0 4px', marginLeft: '4px' },
+              style: { height: '17px', padding: '0 4px', marginLeft: '3px' },
               'aria-label': `移除作者 ${a}`,
               onclick: () => handleRemoveAuthor(authors, a, ctx),
             }, '×'),
@@ -1389,7 +1363,7 @@ export function renderWatchlistView(root, ctx) {
         ),
   );
 
-  root.replaceChildren(header, addPaperPanel, papersPanel, authorsPanel);
+  setChildren(root, addPaperPanel, papersPanel, authorsPanel);
 }
 
 function renderWatchedPaperRow(wp, versions, citations, ctx) {
@@ -1406,8 +1380,8 @@ function renderWatchedPaperRow(wp, versions, citations, ctx) {
   return el('div', { class: 'job-row' },
     el('div', { class: 'job-head' },
       el('div', { style: { minWidth: '0', flex: '1 1 420px' } },
-        el('div', { style: { fontSize: '15px', fontWeight: '600', color: 'var(--ink)' } }, wp.title || wp.key),
-        el('div', { class: 'paper-ids', style: { marginTop: '4px' } },
+        el('div', { style: { fontSize: '14px', fontWeight: '600', color: 'var(--ink)', overflowWrap: 'anywhere' } }, wp.title || wp.key),
+        el('div', { class: 'paper-ids', style: { marginTop: '3px' } },
           wp.arxiv_id ? el('a', { href: arxivUrl, target: '_blank', rel: 'noopener noreferrer' }, `arXiv:${wp.arxiv_id}`) : null,
           wp.doi ? el('a', { href: doiUrl, target: '_blank', rel: 'noopener noreferrer' }, `DOI:${wp.doi}`) : null,
           wp.openalex_id ? el('span', null, `OpenAlex:${wp.openalex_id}`) : null,
@@ -1415,9 +1389,9 @@ function renderWatchedPaperRow(wp, versions, citations, ctx) {
       ),
       el('div', { class: 'paper-actions-group' },
         ver
-          ? el('span', { class: 'badge badge-ok' }, '正式期刊已发表')
-          : (wp.arxiv_id ? el('span', { class: 'badge badge-warn' }, '预印本（待转正）') : null),
-        el('span', { class: 'badge badge-accent num' }, `正向引用 ${cites.length}`),
+          ? el('span', { class: 'badge badge-ok' }, '已正式发表')
+          : (wp.arxiv_id ? el('span', { class: 'badge badge-warn' }, '预印本') : null),
+        el('span', { class: 'badge badge-accent num' }, `引用 ${cites.length}`),
         el('button', {
           type: 'button',
           class: 'btn btn-secondary btn-xs',
@@ -1430,7 +1404,7 @@ function renderWatchedPaperRow(wp, versions, citations, ctx) {
               actions.toast(`刷新失败：${err.message}`, 'err');
             }
           },
-        }, '刷新此篇'),
+        }, '刷新'),
         el('button', {
           type: 'button',
           class: 'btn btn-danger btn-xs',
@@ -1449,17 +1423,17 @@ function renderWatchedPaperRow(wp, versions, citations, ctx) {
       ),
     ),
 
-    verText ? el('div', { class: 'meta-muted', style: { marginTop: '6px' } }, `正式版信息：${verText}`) : null,
+    verText ? el('div', { class: 'meta-muted', style: { marginTop: '4px', color: 'var(--ok)' } }, `正式版：${verText}`) : null,
 
-    cites.length > 0 ? el('div', { class: 'paper-citation-box', style: { marginTop: '8px' } },
+    cites.length > 0 ? el('div', { class: 'paper-citation-box', style: { marginTop: '7px' } },
       cites.slice(0, 6).map((c, i) => {
         const cTitle = c.title || c.citing_title || '未命名施引文献';
         const cUrl = safeUrl(c.url || c.link) || (c.doi ? `https://doi.org/${encodeURIComponent(c.doi)}` : (c.arxiv_id ? `https://arxiv.org/abs/${encodeURIComponent(c.arxiv_id)}` : null));
         const intents = Array.isArray(c.intents) ? c.intents.join(' / ') : (c.intent || '');
         const ctxText = Array.isArray(c.contexts) ? c.contexts[0] : (c.context || '');
-        return el('div', { style: { paddingTop: i > 0 ? '6px' : '0', marginTop: i > 0 ? '6px' : '0', borderTop: i > 0 ? '1px solid var(--border)' : 'none' } },
+        return el('div', { style: { paddingTop: i > 0 ? '5px' : '0', marginTop: i > 0 ? '5px' : '0', borderTop: i > 0 ? '1px solid var(--border)' : 'none' } },
           el('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
-            (c.isInfluential || c.is_influential) ? el('span', { class: 'badge badge-warn' }, '关键引用') : null,
+            (c.isInfluential || c.is_influential || c.influential) ? el('span', { class: 'badge badge-warn' }, '关键引用') : null,
             cUrl
               ? el('a', { href: cUrl, target: '_blank', rel: 'noopener noreferrer', style: { fontWeight: '500' } }, cTitle)
               : el('strong', null, cTitle),
@@ -1467,10 +1441,10 @@ function renderWatchedPaperRow(wp, versions, citations, ctx) {
             c.venue ? el('span', { class: 'meta-muted' }, c.venue) : null,
             intents ? el('span', { class: 'badge' }, intents) : null,
           ),
-          ctxText ? el('div', { style: { marginTop: '3px', color: 'var(--ink-2)' } }, ctxText) : null,
+          ctxText ? el('div', { style: { marginTop: '2px', color: 'var(--ink-2)' } }, ctxText) : null,
         );
       }),
-      cites.length > 6 ? el('div', { class: 'meta-muted', style: { marginTop: '6px' } }, `另有 ${cites.length - 6} 条引用记录`) : null,
+      cites.length > 6 ? el('div', { class: 'meta-muted', style: { marginTop: '5px' } }, `另有 ${cites.length - 6} 条引用记录`) : null,
     ) : null,
   );
 }

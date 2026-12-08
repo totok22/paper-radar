@@ -280,6 +280,27 @@ export function el(tag, attrs = null, ...children) {
   return node;
 }
 
+/**
+ * Safely replace all children of a DOM parent, filtering out null/undefined/false
+ * and flattening nested arrays so native replaceChildren never stringifies null.
+ */
+export function setChildren(parent, ...children) {
+  if (!parent) return;
+  const nodes = [];
+  const collect = (item) => {
+    if (item === null || item === undefined || item === false) return;
+    if (Array.isArray(item)) {
+      item.forEach(collect);
+    } else if (item instanceof Node) {
+      nodes.push(item);
+    } else {
+      nodes.push(document.createTextNode(String(item)));
+    }
+  };
+  children.forEach(collect);
+  parent.replaceChildren(...nodes);
+}
+
 const ICON_PATHS = {
   inbox: 'M4 4h16l2 9v7H2v-7l2-9z M2 13h6l2 3h4l2-3h6',
   search: 'M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm-1.76 4.24L21 21',
@@ -301,6 +322,10 @@ const ICON_PATHS = {
   thumbsDown: 'M7 14l5 7a2 2 0 0 0 2-2l-1-5h5a2 2 0 0 0 2-2.4l-1.4-6a2 2 0 0 0-2-1.6H7 M3 4h4v10H3z',
   workspace: 'M3 4h18v16H3z M3 9h18 M9 9v11',
   wrench: 'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3-3a5.5 5.5 0 0 1-7.1 7.1l-6.8 6.8a2 2 0 0 1-2.8-2.8l6.8-6.8a5.5 5.5 0 0 1 7.1-7.1z',
+  chevronDown: 'm6 9 6 6 6-6',
+  chevronRight: 'm9 18 6-6-6-6',
+  code: 'm16 18 6-6-6-6 M8 6l-6 6 6 6',
+  undo: 'M3 7v6h6 M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13',
 };
 
 export function icon(name, size = 15, cls = 'ui-icon') {
@@ -321,6 +346,11 @@ export function icon(name, size = 15, cls = 'ui-icon') {
     chart: [el('line', { x1: '18', y1: '20', x2: '18', y2: '10' }), el('line', { x1: '12', y1: '20', x2: '12', y2: '4' }), el('line', { x1: '6', y1: '20', x2: '6', y2: '14' })],
     layers: [el('polygon', { points: '12 2 2 7 12 12 22 7 12 2' }), el('polyline', { points: '2 17 12 22 22 17' }), el('polyline', { points: '2 12 12 17 22 12' })],
     database: [el('ellipse', { cx: '12', cy: '5', rx: '9', ry: '3' }), el('path', { d: 'M21 12c0 1.66-4 3-9 3s-9-1.34-9-3' }), el('path', { d: 'M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5' })],
+    panelRight: [el('rect', { x: '3', y: '4', width: '18', height: '16', rx: '2' }), el('line', { x1: '15', y1: '4', x2: '15', y2: '20' })],
+    panelLeft: [el('rect', { x: '3', y: '4', width: '18', height: '16', rx: '2' }), el('line', { x1: '9', y1: '4', x2: '9', y2: '20' })],
+    copy: [el('rect', { x: '9', y: '9', width: '13', height: '13', rx: '2' }), el('path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' })],
+    more: [el('circle', { cx: '5', cy: '12', r: '1.5' }), el('circle', { cx: '12', cy: '12', r: '1.5' }), el('circle', { cx: '19', cy: '12', r: '1.5' })],
+    fileText: [el('path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }), el('polyline', { points: '14 2 14 8 20 8' }), el('line', { x1: '16', y1: '13', x2: '8', y2: '13' }), el('line', { x1: '16', y1: '17', x2: '8', y2: '17' })],
   };
   return el('svg', {
     class: cls,
@@ -363,8 +393,12 @@ export function deepClone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
-const radarDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai',
-  year: 'numeric', month: '2-digit', day: '2-digit' });
+const radarDate = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
 
 export function dateKey(iso) {
   if (!iso || typeof iso !== 'string') return '';
@@ -436,7 +470,7 @@ export function jobKindLabel(kind) {
     zotero_sync: 'Zotero 同步',
     watchlist_refresh: '追踪刷新',
     run: '雷达运行',
-    eval: '回归测试',
+    eval: '规则自检',
     git_pull: '拉取云端数据',
     git_sync: '推送配置到云端',
     schedule: '本机定时设置',
@@ -467,4 +501,213 @@ export function jobStatusInfo(status) {
     return { label: '已取消', cls: '' };
   }
   return { label: status || '未知', cls: '' };
+}
+
+/* ---------- Shared Paper Presentation & Export Helpers ---------- */
+
+export function displayScore(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  if (n > 0 && n <= 1.0) return n * 10;
+  return n;
+}
+
+export function scoreClass(scoreVal) {
+  if (scoreVal === null) return 'score-low';
+  if (scoreVal >= 7) return 'score-high';
+  if (scoreVal >= 5) return 'score-mid';
+  return 'score-low';
+}
+
+export function paperPdfUrl(p) {
+  const direct = safeUrl(p?.payload?.pdf_url);
+  if (direct) return direct;
+  if (p?.arxiv_id) return `https://arxiv.org/pdf/${encodeURIComponent(p.arxiv_id)}`;
+  return null;
+}
+
+export function isPaperOA(p) {
+  return Boolean(paperPdfUrl(p));
+}
+
+export function paperPrimaryLink(p) {
+  return safeUrl(p?.link)
+    || safeUrl(p?.payload?.publisher_url)
+    || (p?.arxiv_id ? `https://arxiv.org/abs/${encodeURIComponent(p.arxiv_id)}` : null)
+    || (p?.doi ? `https://doi.org/${encodeURIComponent(p.doi)}` : null);
+}
+
+export function parseAuthors(authors) {
+  if (Array.isArray(authors)) return authors.filter(Boolean).map(String);
+  if (typeof authors === 'string' && authors.trim()) {
+    return authors.split(/[,;]/).map((s) => s.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+export function formatAuthorsShort(authors, max = 3) {
+  const list = parseAuthors(authors);
+  if (!list.length) return '';
+  if (list.length <= max) return list.join(', ');
+  return `${list.slice(0, max).join(', ')} 等 ${list.length} 人`;
+}
+
+export function getAccessButtons(p) {
+  const raw = p?.payload?.access_buttons ?? p?.payload?.signals?.access ?? [];
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((btn) => {
+      if (!btn || typeof btn !== 'object') return null;
+      const url = safeUrl(btn.url || btn.href);
+      const label = btn.label || btn.text || btn.name;
+      if (!url || !label) return null;
+      return { label: String(label), url };
+    })
+    .filter(Boolean);
+}
+
+export function isInWatchlist(p, watchlist) {
+  const list = watchlist?.papers;
+  if (!Array.isArray(list) || !list.length) return false;
+  const pDoi = (p.doi || '').toLowerCase();
+  const pArxiv = (p.arxiv_id || '').toLowerCase();
+  const pOa = (p.openalex_id || '').toLowerCase();
+  const pTitle = (p.title || '').trim().toLowerCase();
+  return list.some((w) => {
+    if (typeof w === 'string') {
+      const s = w.toLowerCase();
+      return (pDoi && s.includes(pDoi)) || (pArxiv && s.includes(pArxiv)) || (pOa && s.includes(pOa)) || s === pTitle;
+    }
+    if (!w || typeof w !== 'object') return false;
+    if (w.key && p.key && w.key === p.key) return true;
+    if (pDoi && w.doi && String(w.doi).toLowerCase() === pDoi) return true;
+    if (pArxiv && w.arxiv_id && String(w.arxiv_id).toLowerCase() === pArxiv) return true;
+    if (pOa && w.openalex_id && String(w.openalex_id).toLowerCase() === pOa) return true;
+    if (pTitle && w.title && String(w.title).trim().toLowerCase() === pTitle) return true;
+    return false;
+  });
+}
+
+export function extractSubScores(llm) {
+  if (!llm || llm.heuristic) return [];
+  return [
+    ['相关', llm.relevance],
+    ['新颖', llm.novelty],
+    ['实验', llm.rigor],
+  ]
+    .filter(([, v]) => v != null && Number.isFinite(Number(v)))
+    .map(([label, v]) => ({ label, value: Math.round(Number(v)) }));
+}
+
+export function renderCitationContext(raw) {
+  if (!raw) return null;
+  const items = Array.isArray(raw) ? raw : [raw];
+  const lines = [];
+  for (const item of items) {
+    if (!item) continue;
+    if (typeof item === 'string') {
+      lines.push(el('div', null, item));
+      continue;
+    }
+    if (typeof item === 'object') {
+      const title = item.citing_title || item.seed_title || item.seed || item.title || item.source || '';
+      const intent = Array.isArray(item.intents) ? item.intents.join(' / ') : (item.intent || '');
+      const ctx = Array.isArray(item.contexts) ? item.contexts[0] : (item.context || item.snippet || item.text || '');
+      const influential = item.isInfluential || item.is_influential || item.influential;
+      const parts = [];
+      if (influential) parts.push(el('span', { class: 'badge badge-warn', style: { marginRight: '6px' } }, '关键引用'));
+      if (title) parts.push(el('strong', null, title));
+      if (intent) parts.push(el('span', { class: 'meta-muted', style: { marginLeft: '6px' } }, `(${intent})`));
+      const row = el('div', { style: { marginTop: lines.length ? '5px' : '0' } },
+        parts.length ? el('div', null, parts) : null,
+        ctx ? el('div', { style: { marginTop: '2px' } }, ctx) : null,
+      );
+      if (parts.length || ctx) lines.push(row);
+    }
+  }
+  if (!lines.length) return null;
+  return el('div', { class: 'paper-citation-box' },
+    el('div', { class: 'citation-box-title' }, '引用关联'),
+    lines,
+  );
+}
+
+function singleLine(val) {
+  return String(val || '').replace(/\s+/g, ' ').trim();
+}
+
+export function formatRisLocal(papers) {
+  return papers.map((row) => {
+    const lines = [
+      `TY  - ${row.venue ? 'JOUR' : 'UNPB'}`,
+      `TI  - ${singleLine(row.title)}`,
+      ...parseAuthors(row.authors).map((au) => `AU  - ${singleLine(au)}`),
+    ];
+    const pairs = [
+      ['PY', String(row.published || '').slice(0, 4)],
+      ['JO', row.venue],
+      ['DO', row.doi],
+      ['UR', paperPrimaryLink(row) || row.link],
+      ['AB', row.abstract],
+    ];
+    for (const [tag, val] of pairs) {
+      if (val) lines.push(`${tag}  - ${singleLine(val)}`);
+    }
+    lines.push('ER  - ');
+    return lines.join('\r\n');
+  }).join('\r\n');
+}
+
+function texEscape(val) {
+  const map = {
+    '\\': '\\textbackslash{}',
+    '{': '\\{',
+    '}': '\\}',
+    '&': '\\&',
+    '%': '\\%',
+    _: '\\_',
+    '#': '\\#',
+    $: '\\$',
+    '^': '\\textasciicircum{}',
+    '~': '\\textasciitilde{}',
+  };
+  return singleLine(val).replace(/[\\{}&%_#$^~]/g, (ch) => map[ch] || ch);
+}
+
+export function formatBibtexLocal(papers) {
+  return papers.map((row, idx) => {
+    const authors = parseAuthors(row.authors);
+    const year = String(row.published || '').slice(0, 4);
+    const kind = row.venue ? 'article' : 'misc';
+    const rawKey = row.arxiv_id || authors[0] || 'radar';
+    const citeKey = `${rawKey.replace(/[^a-zA-Z0-9]/g, '') || 'radar'}${year}${idx + 1}`;
+    const fields = {
+      title: row.title,
+      author: authors.join(' and '),
+      year,
+      journal: row.venue,
+      doi: row.doi,
+      url: paperPrimaryLink(row) || row.link,
+      eprint: row.arxiv_id,
+      archivePrefix: row.arxiv_id ? 'arXiv' : '',
+    };
+    const body = Object.entries(fields)
+      .filter(([, v]) => Boolean(v))
+      .map(([k, v]) => `  ${k} = {${texEscape(v)}},`)
+      .join('\n');
+    return `@${kind}{${citeKey},\n${body}\n}\n`;
+  }).join('\n');
+}
+
+export function formatGbt7714Local(papers) {
+  return papers.map((row, idx) => {
+    const authors = parseAuthors(row.authors);
+    const authorPart = authors.length > 3
+      ? `${authors.slice(0, 3).join(', ')}, et al.`
+      : (authors.join(', ') || 'Anon.');
+    const year = String(row.published || '').slice(0, 4) || 's.d.';
+    const venue = singleLine(row.venue) || (row.arxiv_id ? `arXiv:${row.arxiv_id}` : 'Preprint');
+    const doiPart = row.doi ? ` DOI:${row.doi}.` : '';
+    return `[${idx + 1}] ${authorPart}. ${singleLine(row.title)}[${row.venue ? 'J' : 'EB/OL'}]. ${venue}, ${year}.${doiPart}`;
+  }).join('\n');
 }

@@ -163,6 +163,14 @@ python -m paper_radar weekly --dry-run
 | `.github/workflows/init.yml` | `workflow_dispatch`（需输入 `RESET`） | 纯云端用户 Fork 后用于重置 `config.yaml`、清空 `data/` 与 `reports/` |
 | `.github/workflows/ci.yml` | `push` / `pull_request` | 在 `ubuntu-latest` 与 `windows-latest`（Python 3.12）运行 `pytest` |
 
+### 发布稳定版与 Beta 版
+
+更新 `paper_radar/__init__.py` 中的 `__version__`。将 [更新日志](../CHANGELOG.md) 中随版本交付的条目归入带日期的版本小节。运行测试并提交后，在仓库发布对应的 Git 标签和 GitHub Release，发布说明沿用更新日志中的版本条目。稳定版用 `v0.3.0` 一类的标签，Beta 版用 `v0.4.0-beta.1` 并勾选预发布。
+
+控制台按 Git 标签检查版本。首次发布之前，可以在「GitHub 连接与多账号」使用「同步远端代码到本地」跟进分支提交。
+
+云端部署可在 `deploy/daily.template.yml` 的 `uses` 和 `with.engine_ref` 中指定相同标签，同时锁定工作流和引擎代码。例如，将 `uses` 末尾改成 `@v0.3.0`，并在 `with` 下填 `engine_ref: v0.3.0`。需要跟随主分支时，两个引用都用 `main`。
+
 ### 隐私与安全注意事项
 
 - 密钥均通过 `.env` 或 GitHub Secrets 注入，不要写入 `config.yaml` 或任何纳入 Git 的状态文件。

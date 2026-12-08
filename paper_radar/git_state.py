@@ -59,7 +59,7 @@ class GitState:
                     result[key] = self.proxy["address"]
         return result
 
-    def command(self, *args, input=None, env=None, check=True):
+    def command(self, *args, input=None, env=None, check=True, timeout=120):
         if not (self.root / ".git").exists():
             raise GitError("当前配置目录没有 Git 工作区")
         prefix = ["git"]
@@ -69,7 +69,7 @@ class GitState:
                 address = self.proxy["address"]
                 prefix += ["-c", "http.proxy=" + address, "-c", "http.https://github.com/.proxy=" + address]
         proc = subprocess.run([*prefix, *args], cwd=self.root, input=input, env=env, errors="replace",
-                              text=True, encoding="utf-8", capture_output=True, timeout=120)
+                              text=True, encoding="utf-8", capture_output=True, timeout=timeout)
         if check and proc.returncode:
             raise GitError(proc.stderr.strip() or proc.stdout.strip() or f"git {args[0]} 失败")
         return proc
@@ -172,10 +172,13 @@ class GitState:
         with file_lock(self.lock_path):
             remote, branch = self.upstream()
             peer = self.fetch(remote, branch)
+            code_revisions = {}
             if code:
+                previous = self.output("rev-parse", "HEAD")
                 self.command("merge", "--ff-only", peer)
+                code_revisions = {"previous_revision": previous, "code_revision": self.output("rev-parse", "HEAD")}
             result = self._import_history(peer, data_dir or self.root / "data")
-            return {**result, "code": code}
+            return {**result, "code": code, **code_revisions}
 
     def _publish(self, peer, remote, branch, message, changes):
         with tempfile.TemporaryDirectory() as work:

@@ -8,6 +8,7 @@ import sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from . import __version__
 from .config import load_config
 from .store import Store
 
@@ -69,6 +70,7 @@ def main(argv=None):
         argv = sys.argv[1:]
     argv = _normalize_argv(list(argv))
     ap = argparse.ArgumentParser(prog="paper_radar", description="每日高质量论文雷达 + 飞书推送")
+    ap.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("-c", "--config", default="config.yaml")
     ap.add_argument("-v", "--verbose", action="store_true")
     sub = ap.add_subparsers(dest="cmd", required=True)

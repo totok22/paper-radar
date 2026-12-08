@@ -7,6 +7,8 @@ import { renderDownloadsView, renderZoteroView, renderWatchlistView } from './pa
 import { renderConfigView, renderSettingsView, renderOpsView } from './pages_admin.js';
 
 const VALID_TABS = new Set(['papers', 'adhoc', 'downloads', 'watchlist', 'config', 'zotero', 'ops', 'settings']);
+const UPDATE_CHANNELS = ['stable', 'beta'];
+const UPDATE_CHECK_INTERVAL = 12 * 60 * 60 * 1000;
 
 const TAB_LABELS = {
   papers: '论文收件箱',
@@ -36,6 +38,28 @@ function writeStorage(key, val) {
   }
 }
 
+const THEME_MODES = ['light', 'dark', 'system'];
+
+function readThemePref() {
+  return window.__prTheme ? window.__prTheme.readMode() : readStorage('pr_theme', THEME_MODES, 'system');
+}
+
+function applyThemePref(mode, persist = false) {
+  if (window.__prTheme) {
+    return persist ? window.__prTheme.setMode(mode) : window.__prTheme.applyTheme(mode);
+  }
+  const pref = THEME_MODES.includes(mode) ? mode : 'system';
+  if (persist) writeStorage('pr_theme', pref);
+  const dark = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const resolved = pref === 'system' ? (dark ? 'dark' : 'light') : pref;
+  document.documentElement.dataset.themePref = pref;
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.style.colorScheme = resolved;
+  return { pref, resolved };
+}
+
+const initialThemeState = applyThemePref(readThemePref(), false);
+
 const state = {
   tab: 'papers',
   overview: null,
@@ -48,6 +72,7 @@ const state = {
   },
   inboxDetailMode: readStorage('pr_inbox_detail_mode', ['inline', 'drawer'], 'inline'),
   sidebarCollapsed: readStorage('pr_sidebar_collapsed', ['0', '1'], '0') === '1',
+  theme: initialThemeState.pref,
 
   papers: [],
   jobs: [],
@@ -70,6 +95,13 @@ const state = {
   configValidation: null,
   configSubtab: 'profile',
   settingsSubtab: 'secrets',
+  updateChannel: readStorage('pr_update_channel', UPDATE_CHANNELS, 'stable'),
+  updateCheck: null,
+  updateCheckedAt: 0,
+  updateCheckError: '',
+  updateApplyError: '',
+  updateRequest: 0,
+  codeUpdateResult: null,
   configTopicDir: '',
   expandedTopicKeys: new Set(),
   expandedProfileTopics: new Set(),
@@ -160,6 +192,7 @@ const contextMenuRoot = document.getElementById('context-menu-root');
 const btnGlobalJobs = document.getElementById('btn-global-jobs');
 const btnGlobalJobsText = document.getElementById('btn-global-jobs-text');
 const btnShortcutsHelp = document.getElementById('btn-shortcuts-help');
+const btnThemeToggle = document.getElementById('btn-theme-toggle');
 const btnGlobalPull = document.getElementById('btn-global-pull');
 const btnGlobalSync = document.getElementById('btn-global-sync');
 const sidebarEl = document.getElementById('sidebar');
@@ -358,6 +391,27 @@ function setInboxDetailMode(mode) {
   rerender();
 }
 
+function syncThemeToggle() {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  const label = dark ? '浅色' : '深色';
+  setChildren(btnThemeToggle, icon(dark ? 'sun' : 'moon', 15), el('span', { class: 'hide-narrow' }, label));
+  btnThemeToggle.title = `切换到${label}模式`;
+  btnThemeToggle.setAttribute('aria-label', btnThemeToggle.title);
+  btnThemeToggle.classList.remove('hidden');
+}
+
+function setTheme(mode) {
+  if (mode === state.theme) return;
+  const apply = () => {
+    state.theme = applyThemePref(mode, true).pref;
+    syncThemeToggle();
+    if (state.tab === 'settings' && state.settingsSubtab === 'storage') rerender();
+  };
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!reducedMotion && document.startViewTransition) document.startViewTransition(apply);
+  else apply();
+}
+
 function openShortcutsModal() {
   const groups = [
     ['列表浏览与选择（收件箱 / 主动检索）', [
@@ -505,6 +559,22 @@ function renderOverview() {
     );
   }
 
+  if (ov.version) {
+    const updateAvailable = state.updateCheck?.available;
+    const update = pendingCodeUpdate();
+    const label = update?.dependencies_installed === false ? '依赖待安装'
+      : update?.restart_required ? '待重启' : updateAvailable ? '有更新' : '';
+    items.push(el('button', {
+      type: 'button',
+      class: 'btn btn-ghost btn-xs overview-version',
+      title: '版本与更新',
+      onclick: () => {
+        state.settingsSubtab = 'updates';
+        navigate('settings');
+      },
+    }, `v${ov.version}`, label ? el('span', { class: 'badge badge-warn' }, label) : null));
+  }
+
   setChildren(overviewStrip, items);
 
   if (activeCount > 0) {
@@ -566,12 +636,6 @@ function computeTopbarMeta() {
     if (cols !== null) parts.push(`${cols} 个集合`);
     if (state.zoteroDirty) parts.push('未同步更改');
     return parts.join(' · ');
-  }
-  if (state.tab === 'ops') {
-    const ov = state.overview;
-    if (!ov) return '';
-    const sched = typeof ov.local_schedule === 'boolean' ? ov.local_schedule : Boolean(ov.local_schedule?.enabled);
-    return `本机定时：${sched ? '已开启' : '未开启'}`;
   }
   if (state.tab === 'settings') {
     return state.overview?.workspace?.name || '';
@@ -1381,6 +1445,32 @@ function trackJobs(jobs) {
   ensurePolling();
 }
 
+function recordCodeUpdate(result) {
+  if (!result) return;
+  state.codeUpdateResult = result;
+  if (result.dependencies_installed === false) {
+    toast('代码已更新，依赖安装失败，可在「版本与更新」重试', 'warn');
+  } else if (result.restart_required) {
+    toast(result.dependencies_installed ? '代码和依赖已更新，请重启控制台' : '代码已更新，请重启控制台', 'warn');
+  } else if (result.requirements_changed) {
+    toast('依赖更新完成', 'ok');
+  }
+}
+
+function isCodeUpdateJob(job) {
+  return job.kind === 'git_update' || job.kind === 'git_update_deps';
+}
+
+function pendingCodeUpdate() {
+  const result = state.codeUpdateResult || state.jobs.find((job) =>
+    (isCodeUpdateJob(job) || job.kind === 'git_pull') && job.result?.restart_required)?.result;
+  if (!result?.revision) return null;
+  const installed = state.updateCheck?.installed_commit;
+  if (installed && installed !== result.revision) return null;
+  const running = state.overview?.commit;
+  return result.dependencies_installed === false || (running && !result.revision.startsWith(running)) ? result : null;
+}
+
 function handleJobTransitions(latestJobs) {
   const byId = new Map(latestJobs.map((j) => [j.id, j]));
   let completedFetch = false;
@@ -1402,6 +1492,9 @@ function handleJobTransitions(latestJobs) {
 
     const st = String(job.status || '').toLowerCase();
     const ok = ['succeeded', 'success', 'completed', 'done', 'downloaded', 'open_access_downloaded'].includes(st);
+    if (isCodeUpdateJob(job)) {
+      state.updateApplyError = ok ? '' : (job.error || '代码更新失败');
+    }
     const item = job.kind === 'fetch' ? job.result?.items?.[0] : null;
     if (item?.status === 'carsi_waiting_user') {
       toast('需要校园网认证，登录后可在下载管理重试', 'warn');
@@ -1409,6 +1502,9 @@ function handleJobTransitions(latestJobs) {
       toast('未找到可下载的全文', 'warn');
     } else if (job.kind === 'github_ci' && ok && job.result?.submitted) {
       toast('GitHub 已接收运行请求', 'ok');
+    } else if (ok && (isCodeUpdateJob(job) || job.kind === 'git_pull') &&
+        (job.result?.requirements_changed || job.result?.restart_required)) {
+      recordCodeUpdate(job.result);
     } else {
       toast(ok ? `${jobKindLabel(job.kind)}已完成` : (job.error || `${jobKindLabel(job.kind)}失败`), ok ? 'ok' : 'warn');
     }
@@ -1422,7 +1518,10 @@ function handleJobTransitions(latestJobs) {
       loadGitHub(true);
     } else if (job.kind === 'github_secrets') {
       loadSecrets(true);
-    } else if (['run', 'eval', 'git_pull', 'git_sync', 'schedule'].includes(job.kind)) completedRunOrGit = true;
+    } else if (isCodeUpdateJob(job) || ['run', 'eval', 'git_pull', 'git_sync', 'schedule'].includes(job.kind)) {
+      completedRunOrGit = true;
+      if (ok && (job.kind === 'git_update' || job.result?.code)) checkForUpdate(true);
+    }
   }
 
   if (completedFetch) {
@@ -1460,12 +1559,84 @@ function ensurePolling() {
 
 // ---------- Global Git Actions ----------
 
+async function checkForUpdate(force = false) {
+  if (!force && (state.loading.updateCheck || Date.now() - state.updateCheckedAt < UPDATE_CHECK_INTERVAL)) return;
+  const request = ++state.updateRequest;
+  state.loading.updateCheck = true;
+  state.updateCheckError = '';
+  rerender(!force);
+  try {
+    const result = await api.checkUpdate(state.updateChannel);
+    if (request === state.updateRequest) state.updateCheck = result;
+  } catch (err) {
+    if (request === state.updateRequest) {
+      state.updateCheck = null;
+      state.updateCheckError = err.status === 404 ? '请重启本机控制台以启用版本检查' : err.message;
+    }
+  } finally {
+    if (request === state.updateRequest) {
+      state.loading.updateCheck = false;
+      state.updateCheckedAt = Date.now();
+      rerender(!force);
+    }
+  }
+}
+
+function setUpdateChannel(channel) {
+  if (!UPDATE_CHANNELS.includes(channel) || channel === state.updateChannel) return;
+  state.updateChannel = channel;
+  writeStorage('pr_update_channel', channel);
+  state.updateCheck = null;
+  state.updateApplyError = '';
+  checkForUpdate(true);
+}
+
+function applyUpdate() {
+  const { available, latest, can_apply: canApply } = state.updateCheck || {};
+  if (!available || !latest || canApply === false || state.loading.updateCheck || pendingCodeUpdate()?.restart_required) return;
+  if (!window.confirm(`更新到 ${latest.tag}？依赖有变更时将从官方 PyPI 安装。`)) return;
+  submitCodeUpdate(() => api.applyUpdate(state.updateChannel, latest));
+}
+
+function retryUpdateDependencies() {
+  const result = pendingCodeUpdate();
+  if (result?.dependencies_installed !== false || !result.revision) return;
+  submitCodeUpdate(() => api.retryUpdateDependencies(result.revision));
+}
+
+async function submitCodeUpdate(request) {
+  if (state.loading.applyUpdate || state.jobs.some((job) => isCodeUpdateJob(job) && isJobActive(job))) return;
+  state.loading.applyUpdate = true;
+  state.updateApplyError = '';
+  rerender();
+  try {
+    const job = await request();
+    trackJobs([job]);
+    if (!isJobActive(job)) {
+      if (job.error) state.updateApplyError = job.error;
+      else {
+        recordCodeUpdate(job.result);
+        checkForUpdate(true);
+      }
+    }
+  } catch (err) {
+    state.updateApplyError = err.message;
+  } finally {
+    state.loading.applyUpdate = false;
+    rerender();
+  }
+}
+
 async function gitPull(code = false) {
   btnGlobalPull.disabled = true;
   try {
     const job = await api.postGitPull(code);
     trackJobs([job]);
-    toast(code ? '已启动同步远端仓库代码与最新日报' : '已启动拉取云端日报与运行记录', 'ok');
+    if (code && !isJobActive(job) && (job.result?.requirements_changed || job.result?.restart_required)) {
+      recordCodeUpdate(job.result);
+    } else {
+      toast(code ? '已启动同步远端仓库代码与最新日报' : '已启动拉取云端日报与运行记录', 'ok');
+    }
   } catch (err) {
     toast(`拉取云端数据失败：${err.message}`, 'err');
   } finally {
@@ -1543,6 +1714,7 @@ const actions = {
   closeContextMenu,
   openShortcutsModal,
   setInboxDetailMode,
+  setTheme,
   toggleSidebar,
   topicLabel,
   updateNavBadges,
@@ -1570,6 +1742,11 @@ const actions = {
   loadGitHub,
   loadSecrets,
   loadEvalCases,
+  checkForUpdate,
+  setUpdateChannel,
+  applyUpdate,
+  retryUpdateDependencies,
+  pendingCodeUpdate,
   gitPull,
   gitSync,
 };
@@ -1656,6 +1833,9 @@ function bindGlobalEvents() {
   if (btnShortcutsHelp) {
     btnShortcutsHelp.addEventListener('click', openShortcutsModal);
   }
+  btnThemeToggle.addEventListener('click', () => {
+    setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  });
 
   btnGlobalJobs.addEventListener('click', () => navigate('downloads'));
   btnGlobalPull.addEventListener('click', () => gitPull(false));
@@ -1687,6 +1867,27 @@ function bindGlobalEvents() {
     const h = window.location.hash.replace(/^#/, '');
     if (VALID_TABS.has(h) && h !== state.tab) {
       navigate(h, false);
+    }
+  });
+
+  if (window.__prTheme) {
+    window.__prTheme.subscribeSystemChange(syncThemeToggle);
+  } else if (typeof window.matchMedia === 'function') {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSystemThemeChange = () => {
+      applyThemePref(state.theme, false);
+      syncThemeToggle();
+    };
+    if (typeof mq.addEventListener === 'function') mq.addEventListener('change', onSystemThemeChange);
+    else if (typeof mq.addListener === 'function') mq.addListener(onSystemThemeChange);
+  }
+
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'pr_theme' || e.key === null) {
+      const { pref } = applyThemePref(readThemePref(), false);
+      state.theme = pref;
+      syncThemeToggle();
+      rerender(true);
     }
   });
 
@@ -1747,6 +1948,7 @@ function bindGlobalEvents() {
 
 function init() {
   syncSidebarAttrs();
+  syncThemeToggle();
   bindGlobalEvents();
   const header = document.querySelector('.topbar');
   if (header) {
@@ -1767,6 +1969,8 @@ function init() {
   loadJobs(false, true);
   loadConfig(false, true);
   loadWatchlist(false, true);
+  checkForUpdate();
+  window.setInterval(() => checkForUpdate(), UPDATE_CHECK_INTERVAL);
 }
 
 init();

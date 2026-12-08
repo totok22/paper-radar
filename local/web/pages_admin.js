@@ -1635,28 +1635,37 @@ function formatSchedulePolicySummary(draft) {
 }
 
 // =========================================================================
-// Page 6: 运行与计划（唯一订阅计划、本地运行、云端 Actions、任务与召回历史）
+// Page 6: 运行与计划
 // =========================================================================
 
-function renderSubscriptionPlanCard(ctx) {
+function renderSubscriptionPlan(ctx) {
   const { state, actions } = ctx;
-  if (state.errors.config && !state.configDraft) {
-    return el('div', { class: 'banner banner-err' },
-      el('span', null, `加载订阅计划失败：${state.errors.config}`),
-      el('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => actions.loadConfig(true) }, '重试'),
-    );
-  }
   if (!state.configDraft) {
-    return el('section', { class: 'panel' }, el('p', { class: 'meta-muted' }, '正在加载订阅计划配置…'));
+    return el('div', { class: 'ops-plan-body' },
+      el('div', { class: 'panel-head' }, titleWithIcon('clock', '订阅计划')),
+      state.errors.config
+        ? el('div', { class: 'banner banner-err' },
+            el('span', null, `加载订阅计划失败：${state.errors.config}`),
+            el('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => actions.loadConfig(true) }, '重试'),
+          )
+        : el('p', { class: 'panel-desc' }, '正在加载订阅计划配置…'),
+    );
   }
 
   const draft = ensureConfigSlices(state.configDraft);
   const sch = draft.schedule;
   const parsed = parseUtcCronToBeijing(sch.cron);
   const autoLookback = sch.auto_lookback !== false;
+  const summaryEl = el('p', { class: 'panel-desc' }, formatSchedulePolicySummary(draft));
   const markDirty = () => {
     state.configDirty = true;
     actions.updateNavBadges();
+    summaryEl.textContent = formatSchedulePolicySummary(draft);
+    presetButtons.forEach((button, index) => {
+      const selected = sch.cron === cronPresets[index][1];
+      button.classList.toggle('is-active', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    });
   };
 
   const cronPresets = [
@@ -1665,10 +1674,14 @@ function renderSubscriptionPlanCard(ctx) {
     ['每周一/三/五 08:30', '30 0 * * 1,3,5'],
     ['每周一 08:30', '30 0 * * 1'],
   ];
+  const presetButtons = cronPresets.map(([label, expr]) => el('button', {
+    type: 'button',
+    class: `subtab-btn${sch.cron === expr ? ' is-active' : ''}`,
+    'aria-pressed': String(sch.cron === expr),
+    onclick: () => { sch.cron = expr; markDirty(); actions.rerender(); },
+  }, label));
 
-  const summaryEl = el('p', { id: 'ops-schedule-summary', class: 'panel-desc' }, formatSchedulePolicySummary(draft));
-
-  return el('section', { class: 'panel' },
+  return el('div', { class: 'ops-plan-body' },
     el('div', { class: 'panel-head' },
       el('div', null,
         titleWithIcon('clock', '订阅计划'),
@@ -1679,21 +1692,10 @@ function renderSubscriptionPlanCard(ctx) {
 
     renderConfigValidationBanner(ctx),
 
-    el('div', { class: 'field' },
-      el('label', { class: 'field-label' }, '常用周期（北京时间）'),
-      el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px' } },
-        cronPresets.map(([label, expr]) => el('button', {
-          type: 'button',
-          class: `subtab-btn${sch.cron === expr ? ' is-active' : ''}`,
-          onclick: () => { sch.cron = expr; markDirty(); actions.rerender(); },
-        }, label)),
-      ),
-    ),
-
-    el('div', { class: 'grid-2' },
+    el('div', { class: 'grid-2 ops-plan-fields' },
       el('div', { class: 'field' },
-        el('label', { class: 'field-label', for: 'ops-sch-freq' }, '推送频率与时间（北京时间）'),
-        el('div', { class: 'cloud-cron-row' },
+        el('label', { class: 'field-label', for: 'ops-sch-freq' }, '运行频率与时间（北京时间）'),
+        el('div', { class: 'ops-cron-fields' },
           el('select', {
             id: 'ops-sch-freq',
             class: 'select',
@@ -1714,44 +1716,44 @@ function renderSubscriptionPlanCard(ctx) {
             id: 'ops-sch-time',
             type: 'time',
             class: 'input',
-            style: { width: '112px', flex: '0 0 auto' },
+            'aria-label': '运行时间（北京时间）',
             value: parsed.time,
             onchange: (e) => {
               sch.cron = buildUtcCronFromBeijing(parsed.freq, e.target.value);
               markDirty();
-              summaryEl.textContent = formatSchedulePolicySummary(draft);
               const cronEl = document.getElementById('ops-sch-cron');
               if (cronEl) cronEl.value = sch.cron;
             },
           }) : null,
         ),
+        el('div', { class: 'ops-actions ops-presets', role: 'group', 'aria-label': '常用周期' }, presetButtons),
         el('details', { class: 'ops-advanced', open: parsed.freq === 'custom' },
-          el('summary', null, '高级：查看或编辑 UTC cron'),
+          el('summary', null, '查看或编辑 UTC cron'),
           el('input', {
             id: 'ops-sch-cron',
             type: 'text',
             class: 'input mono',
             style: { marginTop: '6px' },
+            'aria-label': 'UTC cron',
             value: sch.cron || '',
             placeholder: '30 0 * * 1',
             oninput: (e) => { sch.cron = e.target.value; markDirty(); },
           }),
-          el('span', { class: 'field-hint' }, '保存时同步写入 config.yaml 与 .github/workflows/daily.yml；如开启云端定时，请在右上角推送配置到云端。'),
         ),
       ),
 
       el('div', { class: 'field' },
-        el('label', { class: 'field-label' }, '回溯窗口策略'),
-        el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px', height: '34px', cursor: 'pointer' } },
+        el('span', { class: 'field-label' }, '回溯窗口策略'),
+        el('label', { class: 'ops-check' },
           el('input', {
             type: 'checkbox',
             checked: autoLookback,
             onchange: (e) => { sch.auto_lookback = e.target.checked; markDirty(); actions.rerender(); },
           }),
-          '自动补齐上次成功运行至今 (auto_lookback)',
+          '自动补齐上次成功运行至今',
         ),
         autoLookback
-          ? el('div', { class: 'grid-3', style: { marginTop: '6px' } },
+          ? el('div', { class: 'ops-lookback-fields' },
               el('div', { class: 'field', style: { marginBottom: '0' } },
                 el('label', { class: 'field-label', for: 'ops-overlap-days' }, '重叠天数'),
                 el('input', {
@@ -1788,7 +1790,7 @@ function renderSubscriptionPlanCard(ctx) {
               ),
             )
           : el('div', { class: 'field', style: { marginTop: '6px', marginBottom: '0' } },
-              el('label', { class: 'field-label', for: 'ops-fixed-days' }, '固定回溯天数 (lookback_days)'),
+              el('label', { class: 'field-label', for: 'ops-fixed-days' }, '固定回溯天数'),
               el('input', {
                 id: 'ops-fixed-days',
                 type: 'number',
@@ -1802,8 +1804,8 @@ function renderSubscriptionPlanCard(ctx) {
       ),
     ),
 
-    el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '18px', paddingTop: '10px', borderTop: '1px solid var(--border)' } },
-      el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', cursor: 'pointer' } },
+    el('div', { class: 'ops-plan-options' },
+      el('label', { class: 'ops-check' },
         el('input', {
           type: 'checkbox',
           checked: draft.feishu.skip_if_empty !== false,
@@ -1811,15 +1813,15 @@ function renderSubscriptionPlanCard(ctx) {
         }),
         '无新论文时跳过飞书通知',
       ),
-      el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', cursor: 'pointer' } },
+      el('label', { class: 'ops-check' },
         el('input', {
           type: 'checkbox',
           checked: Boolean(draft.weekly.enabled),
           onchange: (e) => { draft.weekly.enabled = e.target.checked; markDirty(); actions.rerender(); },
         }),
-        '启用周报汇总 (weekly.enabled)',
+        '启用周报汇总',
       ),
-      draft.weekly.enabled ? el('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
+      draft.weekly.enabled ? el('div', { class: 'ops-actions' },
         el('span', { class: 'meta-muted' }, '周报窗口'),
         el('input', {
           type: 'number',
@@ -1827,6 +1829,7 @@ function renderSubscriptionPlanCard(ctx) {
           max: '30',
           class: 'input input-sm num',
           style: { width: '70px' },
+          'aria-label': '周报窗口天数',
           value: String(draft.weekly.days ?? 7),
           oninput: (e) => { draft.weekly.days = Number(e.target.value || 7); markDirty(); },
         }),
@@ -1837,6 +1840,7 @@ function renderSubscriptionPlanCard(ctx) {
           max: '50',
           class: 'input input-sm num',
           style: { width: '70px' },
+          'aria-label': '周报收录篇数',
           value: String(draft.weekly.top_n ?? 10),
           oninput: (e) => { draft.weekly.top_n = Number(e.target.value || 10); markDirty(); },
         }),
@@ -1845,7 +1849,7 @@ function renderSubscriptionPlanCard(ctx) {
   );
 }
 
-function renderCloudControlCard(ctx) {
+function renderCloudSchedule(ctx) {
   const { state, actions } = ctx;
   const ci = state.githubCI;
   const error = state.errors.github;
@@ -1878,31 +1882,23 @@ function renderCloudControlCard(ctx) {
     }
   };
 
-  return el('section', { class: 'panel', style: { marginTop: '0' } },
-    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
-      el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-        titleWithIcon('cloud', '云端定时 (GitHub Actions)'),
-        el('span', { class: `badge ${enabled && !error ? 'badge-ok' : ''}` },
-          ghNotAuthed ? '未登录 gh' : error ? '状态异常' : ci ? (labels[ci.state] || ci.state) : '读取中…'),
+  return el('section', { class: 'ops-cloud' },
+    el('div', { class: 'ops-cloud-main' },
+      el('div', null,
+        el('div', { class: 'ops-actions' },
+          titleWithIcon('cloud', '云端定时', 'h3'),
+          el('span', { class: `badge ${enabled && !error ? 'badge-ok' : ''}` },
+            ghNotAuthed ? '未登录 gh' : error ? '状态异常' : ci ? (labels[ci.state] || ci.state) : '读取中…'),
+        ),
+        ci ? el('div', { class: 'ops-cloud-meta meta-muted' },
+          ci.cron?.[0] ? el('span', null, `云端当前周期 ${formatCronBeijing(ci.cron[0])}`) : null,
+          el('span', null, `${ci.repository} · ${ci.branch}${boundAccount ? ` · 账号 ${boundAccount}` : ''}`),
+        ) : null,
       ),
-      url ? el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', class: 'btn btn-ghost btn-xs' }, '查看 GitHub Actions') : null,
-    ),
-
-    ghNotAuthed
-      ? el('p', { class: 'ops-hint', style: { margin: '0 0 10px' } }, '纯本地使用无需配置；如需控制云端 Actions，请前往「系统设置 → GitHub 连接」绑定账号。')
-      : error
-        ? el('p', { class: 'cloud-error', style: { margin: '0 0 10px', fontSize: '13px' } }, error)
-        : null,
-
-    ci ? el('div', null,
-      el('p', { class: 'meta-muted', style: { margin: '0 0 10px' } },
-        `${ci.repository} · ${ci.branch}${boundAccount ? ` · 账号 ${boundAccount}` : ''}`),
-      ci.cron?.[0] ? el('p', { class: 'ops-hint', style: { margin: '0 0 12px' } },
-        `云端工作流周期：${formatCronBeijing(ci.cron[0])}`) : null,
-      el('div', { class: 'paper-actions-group' },
+      ci ? el('div', { class: 'ops-actions' },
         el('button', {
           type: 'button',
-          class: `btn ${enabled ? 'btn-secondary' : 'btn-primary'} btn-sm`,
+          class: 'btn btn-secondary btn-sm',
           disabled: !usable,
           onclick: () => runCloud({ action: enabled ? 'pause' : 'resume' }),
         }, enabled ? '暂停云端定时' : '恢复云端定时'),
@@ -1912,43 +1908,28 @@ function renderCloudControlCard(ctx) {
           disabled: !usable || !enabled || !ci.can_dispatch,
           onclick: () => window.confirm('立即触发 GitHub Actions 运行？') && runCloud({ action: 'dispatch' }),
         }, '立即触发云端运行'),
-      ),
-      ci.legacy_history ? el('p', { class: 'cloud-note' },
-        `GitHub 的 ${ci.branch} 分支仍使用旧版 SQLite（data/state.sqlite），请同步新版代码切换为纯文本历史。`) : null,
-    ) : null,
+        url ? el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', class: 'btn btn-ghost btn-sm' }, '查看 GitHub Actions') : null,
+      ) : null,
+    ),
+    ghNotAuthed
+      ? el('p', { class: 'ops-cloud-hint ops-hint' }, '如需管理云端定时，请在「系统设置 → GitHub 连接」绑定账号。')
+      : error
+        ? el('p', { class: 'ops-cloud-hint cloud-error' }, error)
+        : ci ? el('p', { class: 'ops-cloud-hint ops-hint' }, '计划保存到本机后，点击右上角「推送配置」同步到云端。') : null,
+    ci?.legacy_history ? el('p', { class: 'cloud-note' },
+      `GitHub 的 ${ci.branch} 分支仍使用旧版 SQLite（data/state.sqlite），请同步新版代码切换为纯文本历史。`) : null,
   );
 }
 
-export function renderOpsView(root, ctx) {
+function renderLocalRunCard(ctx) {
   const { state, actions } = ctx;
-  ensurePreferences(ctx);
-  ensureGitHubAccounts(ctx);
-
-  const ov = state.overview || {};
-  const runs = Array.isArray(state.runs) ? [...state.runs] : [];
-  runs.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
-
-  const schedEnabled = typeof ov.local_schedule === 'boolean'
-    ? ov.local_schedule
-    : Boolean(ov.local_schedule?.enabled);
-
-  const jobs = Array.isArray(state.jobs) ? [...state.jobs] : [];
-  jobs.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
-  const recentOpsJobs = jobs.filter((j) => ['run', 'schedule', 'github_ci'].includes(j.kind)).slice(0, 6);
-
+  const localSchedule = state.overview?.local_schedule;
+  const schedEnabled = typeof localSchedule === 'boolean' ? localSchedule : Boolean(localSchedule?.enabled);
   const notifyMode = state.opsNotifyMode || state.preferences?.default_notify || 'auto';
 
-  // Section 1: 订阅计划
-  const planSection = renderSubscriptionPlanCard(ctx);
-
-  // Section 2: 运行控制 (2-col: 本地运行 | 云端定时)
-  const localRunCard = el('section', { class: 'panel', style: { marginTop: '0' } },
-    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
-      el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-        titleWithIcon('play', '本地运行'),
-        el('span', { class: `badge ${schedEnabled ? 'badge-ok' : ''}` },
-          `本机定时：${schedEnabled ? '已开启' : '未开启'}`),
-      ),
+  return el('section', { class: 'panel ops-local' },
+    el('div', { class: 'panel-head' },
+      titleWithIcon('play', '本地运行'),
       el('button', {
         type: 'button',
         class: 'btn btn-ghost btn-xs',
@@ -1962,61 +1943,85 @@ export function renderOpsView(root, ctx) {
         },
       }, '刷新状态'),
     ),
-    el('div', { class: 'grid-2', style: { marginBottom: '10px' } },
-      el('div', { class: 'field', style: { marginBottom: '0' } },
-        el('label', { class: 'field-label', for: 'ops-run-days' }, '抓取最近几天（选填）'),
-        el('input', {
-          id: 'ops-run-days',
-          type: 'number',
-          min: '1',
-          max: '365',
-          class: 'input input-sm num',
-          placeholder: '留空按上方回溯策略',
-          value: state.opsRunDays || '',
-          oninput: (e) => { state.opsRunDays = e.target.value; },
-        }),
-      ),
-      el('div', { class: 'field', style: { marginBottom: '0' } },
-        el('label', { class: 'field-label', for: 'ops-notify-mode' }, '投递方式'),
-        el('select', {
-          id: 'ops-notify-mode',
-          class: 'select select-sm',
-          value: notifyMode,
-          onchange: (e) => { state.opsNotifyMode = e.target.value; },
-        },
-          el('option', { value: 'none' }, '仅写入收件箱（不发飞书）'),
-          el('option', { value: 'feishu' }, '写入收件箱并推送飞书'),
-          el('option', { value: 'auto' }, '自动（已配飞书则推送）'),
+    el('div', { class: 'ops-local-grid' },
+      el('div', { class: 'ops-manual' },
+        el('div', { class: 'ops-manual-fields' },
+          el('div', { class: 'field' },
+            el('label', { class: 'field-label', for: 'ops-run-days' }, '抓取最近几天（选填）'),
+            el('input', {
+              id: 'ops-run-days',
+              type: 'number',
+              min: '1',
+              max: '365',
+              class: 'input input-sm num',
+              placeholder: '留空按计划回溯',
+              value: state.opsRunDays || '',
+              oninput: (e) => { state.opsRunDays = e.target.value; },
+            }),
+          ),
+          el('div', { class: 'field' },
+            el('label', { class: 'field-label', for: 'ops-notify-mode' }, '投递方式'),
+            el('select', {
+              id: 'ops-notify-mode',
+              class: 'select select-sm',
+              value: notifyMode,
+              onchange: (e) => { state.opsNotifyMode = e.target.value; },
+            },
+              el('option', { value: 'none' }, '仅写入收件箱（不发飞书）'),
+              el('option', { value: 'feishu' }, '写入收件箱并推送飞书'),
+              el('option', { value: 'auto' }, '自动（已配飞书则推送）'),
+            ),
+          ),
+        ),
+        el('div', { class: 'ops-actions' },
+          el('button', {
+            type: 'button',
+            class: 'btn btn-primary btn-sm',
+            onclick: () => {
+              const activeNotify = state.opsNotifyMode || state.preferences?.default_notify || 'auto';
+              if (activeNotify === 'feishu' && !window.confirm('立即运行并推送到飞书？')) return;
+              handleTriggerRun(false, activeNotify, ctx);
+            },
+          }, '立即运行'),
+          el('button', {
+            type: 'button',
+            class: 'btn btn-secondary btn-sm',
+            title: '只抓取和评分，不写历史也不发飞书',
+            onclick: () => handleTriggerRun(true, state.opsNotifyMode || state.preferences?.default_notify || 'auto', ctx),
+          }, '试运行'),
         ),
       ),
-    ),
-    el('div', { class: 'paper-actions-group', style: { marginTop: '12px' } },
-      el('button', {
-        type: 'button',
-        class: 'btn btn-primary btn-sm',
-        onclick: () => {
-          const activeNotify = state.opsNotifyMode || state.preferences?.default_notify || 'auto';
-          if (activeNotify === 'feishu' && !window.confirm('立即运行并推送到飞书？')) return;
-          handleTriggerRun(false, activeNotify, ctx);
-        },
-      }, '立即运行'),
-      el('button', {
-        type: 'button',
-        class: 'btn btn-secondary btn-sm',
-        title: '只抓取和评分，不写历史也不发飞书',
-        onclick: () => handleTriggerRun(true, state.opsNotifyMode || state.preferences?.default_notify || 'auto', ctx),
-      }, '试运行'),
-      el('button', {
-        type: 'button',
-        class: schedEnabled ? 'btn btn-danger btn-sm' : 'btn btn-secondary btn-sm',
-        onclick: () => handleToggleSchedule(!schedEnabled, ctx),
-      }, schedEnabled ? '关闭本机定时' : '开启本机定时'),
+      el('section', { class: 'ops-local-schedule' },
+        el('div', { class: 'ops-actions' },
+          el('h3', { class: 'panel-title' }, '本机定时'),
+          el('span', { class: `badge ${schedEnabled ? 'badge-ok' : ''}` }, schedEnabled ? '已开启' : '未开启'),
+        ),
+        el('p', { class: 'panel-desc' }, '按已保存的订阅计划运行。'),
+        el('button', {
+          type: 'button',
+          class: schedEnabled ? 'btn btn-danger btn-sm' : 'btn btn-secondary btn-sm',
+          onclick: () => handleToggleSchedule(!schedEnabled, ctx),
+        }, schedEnabled ? '关闭本机定时' : '开启本机定时'),
+      ),
     ),
   );
+}
 
-  const controlsGrid = el('div', { class: 'grid-2 ops-controls', style: { marginTop: '16px' } },
-    localRunCard,
-    renderCloudControlCard(ctx),
+export function renderOpsView(root, ctx) {
+  const { state, actions } = ctx;
+  ensurePreferences(ctx);
+  ensureGitHubAccounts(ctx);
+
+  const runs = Array.isArray(state.runs) ? [...state.runs] : [];
+  runs.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+
+  const jobs = Array.isArray(state.jobs) ? [...state.jobs] : [];
+  jobs.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  const recentOpsJobs = jobs.filter((j) => ['run', 'schedule', 'github_ci'].includes(j.kind)).slice(0, 6);
+
+  const planPanel = el('section', { class: 'panel ops-plan' },
+    renderSubscriptionPlan(ctx),
+    renderCloudSchedule(ctx),
   );
 
   // Section 3: Recent jobs + Run history merged with per_source recall
@@ -2121,7 +2126,7 @@ export function renderOpsView(root, ctx) {
         ),
   );
 
-  setChildren(root, planSection, controlsGrid, jobsPanel, runsPanel);
+  setChildren(root, planPanel, renderLocalRunCard(ctx), jobsPanel, runsPanel);
 }
 
 async function handleTriggerRun(dryRun, notifyMode, ctx) {
@@ -2216,7 +2221,7 @@ async function openEvalCasesModal(ctx) {
 
 export function renderSettingsView(root, ctx) {
   const { state, actions } = ctx;
-  const validSettingsTabs = new Set(['secrets', 'storage', 'github', 'workspaces']);
+  const validSettingsTabs = new Set(['secrets', 'storage', 'github', 'workspaces', 'updates']);
   const subtab = validSettingsTabs.has(state.settingsSubtab) ? state.settingsSubtab : 'secrets';
 
   let headerAction = null;
@@ -2268,6 +2273,7 @@ export function renderSettingsView(root, ctx) {
     ['storage', 'sliders', '存储与偏好'],
     ['github', 'git', 'GitHub 连接与多账号'],
     ['workspaces', 'workspace', '工作空间'],
+    ['updates', 'download', '版本与更新'],
   ];
 
   const toolbar = el('div', { class: 'view-toolbar' },
@@ -2292,6 +2298,7 @@ export function renderSettingsView(root, ctx) {
           if (id === 'workspaces') {
             ensureWorkspaces(ctx);
           }
+          if (id === 'updates') actions.checkForUpdate();
           actions.rerender();
         },
       }, icon(ico, 14, 'subtab-icon'), el('span', null, label))),
@@ -2303,9 +2310,95 @@ export function renderSettingsView(root, ctx) {
   if (subtab === 'secrets') body = renderSecretsEditor(ctx);
   else if (subtab === 'storage') body = renderStorageAndPreferencesTab(ctx);
   else if (subtab === 'github') body = renderGitHubSettingsTab(ctx);
+  else if (subtab === 'updates') body = renderUpdatesTab(ctx);
   else body = renderWorkspacesTab(ctx);
 
   setChildren(root, toolbar, body);
+}
+
+function renderUpdatesTab(ctx) {
+  const { state, actions } = ctx;
+  const { version, commit } = state.overview || {};
+  const result = state.updateCheck;
+  const checking = state.loading.updateCheck;
+  const activeUpdate = state.jobs.find((job) => ['git_update', 'git_update_deps'].includes(job.kind) && isJobActive(job));
+  const applying = state.loading.applyUpdate || Boolean(activeUpdate);
+  const nextSteps = actions.pendingCodeUpdate();
+  const latest = result?.latest;
+
+  let status = result?.reason || '当前频道暂无发布版本。';
+  if (applying) status = activeUpdate?.log?.at(-1) || '正在更新本机代码…';
+  else if (nextSteps?.restart_required) status = '新版代码已写入本机。';
+  else if (checking || !state.updateCheckedAt) status = '正在检查发布版本…';
+  else if (state.updateCheckError) status = `检查更新失败：${state.updateCheckError}`;
+  else if (result?.available && latest) status = `可更新到 ${latest.tag}`;
+  else if (latest) status = '当前已是此频道的最新版本。';
+
+  return el('section', { class: 'panel' },
+    el('div', { class: 'panel-head' },
+      el('div', null,
+        titleWithIcon('download', '版本与更新'),
+        el('p', { class: 'panel-desc' },
+          version ? `当前版本 v${version}` : state.overview ? '当前服务尚未提供版本信息' : '正在读取当前版本…',
+          commit ? el('span', { class: 'mono' }, ` · ${commit}`) : null,
+        ),
+      ),
+      el('div', { class: 'view-actions' },
+        el('button', {
+          type: 'button',
+          class: 'btn btn-secondary btn-sm',
+          disabled: checking || applying,
+          onclick: () => actions.checkForUpdate(true),
+        }, checking ? '检查中…' : '检查更新'),
+        result?.available && latest && result.can_apply !== false && !nextSteps?.restart_required
+          ? el('button', {
+              type: 'button',
+              class: 'btn btn-primary btn-sm',
+              disabled: checking || applying,
+              onclick: () => actions.applyUpdate(),
+            }, applying ? '更新中…' : '一键更新')
+          : null,
+      ),
+    ),
+    el('div', { class: 'field update-channel-field' },
+      el('label', { class: 'field-label', for: 'update-channel' }, '更新频道'),
+      el('select', {
+        id: 'update-channel',
+        class: 'select',
+        disabled: applying,
+        'aria-describedby': 'update-channel-hint',
+        value: state.updateChannel,
+        onchange: (e) => actions.setUpdateChannel(e.target.value),
+      },
+        el('option', { value: 'stable' }, '稳定版'),
+        el('option', { value: 'beta' }, 'Beta 版'),
+      ),
+      el('span', { class: 'field-hint', id: 'update-channel-hint' }, 'Beta 频道也会检查测试版本。'),
+    ),
+    el('p', { class: `update-status ${state.updateCheckError ? 'cloud-error' : 'meta-muted'}`, role: 'status' }, status),
+    state.updateApplyError ? el('p', { class: 'update-status cloud-error', role: 'alert' }, state.updateApplyError) : null,
+    nextSteps?.requirements_changed || nextSteps?.restart_required ? el('div', { class: 'banner banner-warn' },
+      el('div', null,
+        nextSteps.dependencies_installed === false
+          ? el('div', null, `依赖安装失败：${nextSteps.dependency_error}`)
+          : nextSteps.dependencies_installed
+            ? el('div', null, '新版依赖已安装。')
+            : null,
+        nextSteps.requirements_changed && nextSteps.dependencies_installed === undefined
+          ? el('div', null, '依赖已变更，请在当前 Python 环境运行 ',
+              el('code', { class: 'mono' }, 'python -m pip install -r requirements-local.txt --index-url https://pypi.org/simple'), '。')
+          : null,
+        nextSteps.restart_required && nextSteps.dependencies_installed !== false
+          ? el('div', null, '请重启本机控制台以加载新版代码。') : null,
+      ),
+      nextSteps.dependencies_installed === false && nextSteps.revision ? el('button', {
+        type: 'button',
+        class: 'btn btn-secondary btn-sm',
+        disabled: applying,
+        onclick: () => actions.retryUpdateDependencies(),
+      }, '重试安装依赖') : null,
+    ) : null,
+  );
 }
 
 // ---------- Settings Subtab 1: 密钥与通知 ----------
@@ -2818,13 +2911,35 @@ function renderStorageAndPreferencesTab(ctx) {
   );
 
   // 2. 本机界面与个人偏好
+  const themeMode = state.theme;
+  const themeOptions = [
+    ['light', 'sun', '浅色'],
+    ['dark', 'moon', '深色'],
+    ['system', 'monitor', '跟随系统'],
+  ];
+  const appearance = el('div', { class: 'field' },
+    el('span', { class: 'field-label', id: 'theme-label' }, '界面主题'),
+    el('div', { class: 'theme-pref-row' },
+      el('div', { class: 'segmented', id: 'pref-theme-group', role: 'group', 'aria-labelledby': 'theme-label' },
+        themeOptions.map(([mode, ico, label]) => el('button', {
+          id: `pref-theme-${mode}`,
+          type: 'button',
+          class: `segmented-btn${themeMode === mode ? ' is-active' : ''}`,
+          'aria-pressed': String(themeMode === mode),
+          onclick: () => actions.setTheme(mode),
+        }, icon(ico, 13), el('span', null, label))),
+      ),
+      el('span', { class: 'field-hint' }, '保存在当前浏览器。'),
+    ),
+  );
+
   const prefsPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
     el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
       el('div', null,
         titleWithIcon('sliders', '本机界面与个人偏好'),
-        el('p', { class: 'panel-desc' }, '仅保存于本机 .cache/console.json，不会提交到 Git 仓库。'),
       ),
     ),
+    appearance,
     !prefsDraft
       ? (state.errors.preferences
           ? el('div', { class: 'banner banner-err' },
@@ -3420,12 +3535,12 @@ function renderWorkspacesTab(ctx) {
       ),
     ),
     el('div', { class: 'field' },
-      el('label', { class: 'field-label', for: 'ws-path' }, '配置文件路径 (config_path)'),
+      el('label', { class: 'field-label', for: 'ws-path' }, '配置文件路径'),
       el('input', {
         id: 'ws-path',
         type: 'text',
         class: 'input mono',
-        placeholder: '/Users/you/papers-workspace/config.yaml',
+        placeholder: '~/papers-workspace/config.yaml',
         value: form.config_path,
         oninput: (e) => { form.config_path = e.target.value; },
       }),

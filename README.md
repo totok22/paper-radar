@@ -28,7 +28,7 @@
 1. **新建私有仓库**：在 GitHub 点击 **New repository**，勾选 **Private**，不要勾选 README 或其它模板文件。
 2. **添加两个文件**（直接在 GitHub 网页点 **Add file → Create new file**）：
    - `config.yaml`：复制 [config.example.yaml](config.example.yaml) 的内容，按你的研究方向修改 `sources.arxiv.categories`（arXiv 学科分类）和 `topics`（研究子方向）。
-   - `.github/workflows/daily.yml`：复制 [deploy/daily.template.yml](deploy/daily.template.yml) 的内容。如需固定程序版本，可将其中的 `@main` 改为指定的 commit 或 tag。
+   - `.github/workflows/daily.yml`：复制 [deploy/daily.template.yml](deploy/daily.template.yml) 的内容。如需固定程序版本，把 `@main` 和 `with.engine_ref` 都指向同一个 Git 标签或提交。
 3. **开启工作流写入权限**：进入私有仓库 **Settings → Actions → General → Workflow permissions**，选择 **Read and write permissions** 并点击 **Save**（定时任务需要将运行记录和报告提交回你的仓库）。
 4. **添加仓库密钥**：进入 **Settings → Secrets and variables → Actions → New repository secret**，按需添加：
    - 飞书推送必需：`FEISHU_WEBHOOK`、`FEISHU_SECRET`（获取步骤见下文「飞书推送配置」）。
@@ -43,15 +43,14 @@
 由 GitHub Actions 在云端定时检索并推送，需要阅读历史、主动检索、下载 PDF 或同步本机 Zotero 时再打开本地网页控制台。
 
 1. **准备代码仓库**：Fork 本仓库，或将本仓库完整推送到你自己的 GitHub 私有仓库，并在仓库 **Settings → Actions → General → Workflow permissions** 中开启 **Read and write permissions**。
-2. **克隆并启动控制台**（macOS / Ubuntu 示例，Windows 将虚拟环境命令替换为 `py -3.12 -m venv .venv` 和 `.\.venv\Scripts\python.exe`）：
+2. **克隆并启动控制台**。Windows 使用 `py -3.12 -m local.installer` 安装依赖，使用 `.\.venv\Scripts\python.exe` 启动。
 
 ```bash
 git clone <你的仓库地址>
 cd paper-radar
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-local.txt
-python -m paper_radar init --force --clean-reports
-python -m paper_radar ui
+python3 -m local.installer
+.venv/bin/python -m paper_radar init --force --clean-reports
+.venv/bin/python -m paper_radar ui
 ```
 
 3. **填写密钥与研究方向**：浏览器打开 [http://127.0.0.1:8765](http://127.0.0.1:8765)。
@@ -68,16 +67,14 @@ python -m paper_radar ui
 
 ```bash
 # macOS / Ubuntu
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-local.txt
-python -m paper_radar init --force --local-only
-python -m paper_radar ui
+python3 -m local.installer
+.venv/bin/python -m paper_radar init --force --local-only
+.venv/bin/python -m paper_radar ui
 ```
 
 ```powershell
 # Windows (PowerShell)
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-local.txt
+py -3.12 -m local.installer
 .\.venv\Scripts\python.exe -m paper_radar init --force --local-only
 .\.venv\Scripts\python.exe -m paper_radar ui
 ```
@@ -127,6 +124,7 @@ py -3.12 -m venv .venv
 
 ## 更多文档
 
+- [更新日志](CHANGELOG.md)。了解新增功能、界面变化与升级注意事项。
 - [本机控制台使用手册（docs/LOCAL_CONSOLE.md）](docs/LOCAL_CONSOLE.md)：三端自启脚本、各页面详细操作、操作语义表、下载通道、多工作空间与常见排查。
 - [开发与维护文档（docs/DEVELOPMENT.md）](docs/DEVELOPMENT.md)：仓库结构、CLI 命令行参数、状态文件与并发合并机制、GitHub 工作流与 `pytest` 测试说明。
 

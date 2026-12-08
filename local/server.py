@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from croniter import croniter
 
+from paper_radar import update as release_update
 from paper_radar.adhoc import normalize_adhoc_params, run_adhoc_search
 from paper_radar.config import load_config
 from paper_radar.git_state import GitError, GitState, proxy_setting
@@ -40,13 +41,14 @@ from .eval_runner import evaluate
 from .fetch_pdf import Fetcher, from_history, resolve_target
 from .jobs import ACTIVE, Jobs
 from .github_ci import GitHubCI, list_gh_accounts
+from .installer import finish_code_update
 from .secrets_store import SPEC_BY_KEY, SecretsStore, environment_readiness
 from .workspaces import WorkspaceRegistry
 
 HOST, PORT = "127.0.0.1", 8765
 WEB = Path(__file__).resolve().parent / "web"
 STATIC = {
-    "index.html", "styles.css", "app.js", "api.js",
+    "index.html", "styles.css", "theme.js", "app.js", "api.js",
     "pages_papers.js", "pages_workspace.js", "pages_admin.js", "pages_adhoc.js",
     "feishu-guide-1.png", "feishu-guide-2.png",
 }
@@ -77,6 +79,8 @@ class Console:
         self.workspace_lock = RLock()
         self._job_queues = {}
         self._download_locks = {}
+        # The code loaded at startup stays the running version until a restart.
+        self.running_identity = release_update.identity()
         self._load_workspace(Path(config_path).expanduser().resolve())
         self.workspaces = WorkspaceRegistry(self.config_path)
         self.stop = Event()
@@ -372,7 +376,7 @@ class Console:
         except (OSError, subprocess.SubprocessError, GitError):
             status = {}
         workspace = next((entry for entry in self.workspaces.list() if entry["is_active"]), None)
-        return {**status, "last_run": runs[0] if runs else None,
+        return {**status, **self.running_identity, "last_run": runs[0] if runs else None,
                 "manifest_at": read_state(self.data / "zotero_manifest.json").get("generated_at"),
                 "active_jobs": sum(row["status"] in ACTIVE for row in self.jobs.list()),
                 "local_schedule": bool(opts.get("local_schedule")),
@@ -751,11 +755,58 @@ class Console:
 
     def _pull(self, log, code=False):
         log("获取远端分支并合并纯文本状态")
-        result = self.git.pull(code=code, data_dir=self.data)
+        git = self.git
+        updates_app = code and self.root == release_update.application_root()
+        if updates_app:
+            source = release_update.source_git(proxy=git.proxy)
+            with file_lock(source.lock_path):
+                result = git.pull(code=True, data_dir=self.data)
+        else:
+            result = git.pull(code=code, data_dir=self.data)
+        self.option("pull_at", now())
+        if code:
+            result.update(release_update.diff_flags(git, result["previous_revision"], result["code_revision"]))
+            if updates_app:
+                result = finish_code_update(source, {**result, "revision": result["code_revision"]}, log)
+            else:
+                result.update(requirements_changed=False, restart_required=False, instructions=[])
         if result.get("legacy"):
             log("已合并 GitHub 旧版 SQLite 中的推送与运行记录")
-        self.option("pull_at", now())
         return result
+
+    def update_check(self, query):
+        channel = (query.get("channel") or ["stable"])[0]
+        # Releases belong to the installed source checkout, not the workspace config dir.
+        return release_update.check_update(channel, proxy=self.options().get("github_proxy"))
+
+    def update_apply(self, body):
+        channel, tag, revision = body.get("channel"), body.get("tag"), body.get("revision")
+        if channel not in release_update.CHANNELS:
+            raise ConfigError("channel 须为 stable 或 beta")
+        if not isinstance(tag, str) or not tag.strip():
+            raise ConfigError("请选择要安装的发布标签")
+        if not isinstance(revision, str) or not revision.strip():
+            raise ConfigError("缺少发布标签的提交，请重新检查更新")
+        proxy = self.options().get("github_proxy")
+
+        def work(log):
+            result = release_update.apply_update(channel, tag.strip(), revision.strip(), proxy=proxy, log=log)
+            return finish_code_update(release_update.source_git(proxy=proxy), result, log)
+
+        return self.jobs.submit("git_update", work, token=f"{channel}:{tag.strip()}:{revision.strip()}")
+
+    def retry_update_dependencies(self, body):
+        revision = body.get("revision")
+        job = next((row for row in self.jobs.list()
+                    if row["kind"] in {"git_update", "git_update_deps", "git_pull"}
+                    and (row.get("result") or {}).get("revision") == revision
+                    and "dependencies_installed" in (row.get("result") or {})), None)
+        if not job or job["result"]["dependencies_installed"]:
+            raise ConfigError("没有可以重试的依赖安装任务")
+        git = release_update.source_git(proxy=self.options().get("github_proxy"))
+        result = {key: value for key, value in job["result"].items()
+                  if key not in {"dependencies_installed", "dependency_error"}}
+        return self.jobs.submit("git_update_deps", lambda log: finish_code_update(git, result, log), token=revision)
 
     def git_job(self, body, push=False):
         workspace = copy(self)
@@ -1051,6 +1102,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/jobs": lambda: {"jobs": app.jobs.list()}, "/api/config": app.editor.get,
             "/api/watchlist": app.watchlist, "/api/zotero/tree": app.zotero_tree,
             "/api/github/ci": app.github_status, "/api/github/proxy": app.github_proxy,
+            "/api/update": lambda: app.update_check(query),
             "/api/secrets": lambda: app.secrets_status(
                 include_github=(query.get("cloud", ["1"])[0] != "0"),
                 force_github=(query.get("refresh", ["0"])[0] == "1"),
@@ -1127,6 +1179,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/git/sync": lambda: app.git_job(body, push=True),
             "/api/github/ci": lambda: app.github_job(body),
             "/api/github/proxy": lambda: app.github_proxy(body),
+            "/api/update": lambda: app.update_apply(body),
+            "/api/update/dependencies": lambda: app.retry_update_dependencies(body),
             "/api/secrets/test-feishu": lambda: app.test_feishu(body),
             "/api/secrets/sync-github": lambda: app.sync_secrets_github(body),
             "/api/schedule": lambda: app.set_schedule(body.get("enabled")),

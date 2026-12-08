@@ -40,7 +40,7 @@ SINGLE = """你负责按以下范围筛选研究文献。
   "beginner": <1-10 整数，对入门者的可读性>,
   "tldr": "<一句中文 TL;DR，不超过 60 字>",
   "reason": "<一句中文，为什么推荐或不推荐，不超过 80 字>"}}
-与所有子方向无关时，relevance 给 1-3。"""
+注意核对论文实际研究对象与输入输出接口：若仅关键词重合但实际研究对象、控制目标或载体与范围不符（如仅预测周边他车轨迹而非自车底盘动力学控制，或非目标载体），relevance 给 1-3。与所有子方向无关时，relevance 给 1-3。"""
 
 BATCH = """你负责按以下范围筛选研究文献。
 {scope}
@@ -57,7 +57,7 @@ BATCH = """你负责按以下范围筛选研究文献。
     "tldr": "<一句中文 TL;DR，不超过 60 字>",
     "reason": "<一句中文推荐理由，不超过 80 字>"}}
 ]}}
-reviews 必须覆盖每一篇。与所有子方向无关时，relevance 给 1-3。"""
+reviews 必须覆盖每一篇。注意核对论文实际研究对象与输入输出接口，仅关键词重合但对象/目标不符或与所有子方向无关时，relevance 给 1-3。"""
 
 
 def extract_json(txt: str):
@@ -226,29 +226,73 @@ class LLMReviewer:
         except ValueError:
             return None
 
+    def _reasoning_params(self) -> dict:
+        extra: dict = {}
+        effort = str(self.cfg.get("reasoning_effort") or "").strip().lower()
+        if effort and effort not in {"none", "off", "false"}:
+            extra["reasoning_effort"] = effort
+        thinking = self.cfg.get("thinking")
+        if isinstance(thinking, dict) and thinking:
+            extra["thinking"] = dict(thinking)
+        elif thinking is True:
+            extra["thinking"] = {"type": "enabled"}
+        elif isinstance(thinking, str):
+            val = thinking.strip().lower()
+            if val in {"enabled", "on", "true"}:
+                extra["thinking"] = {"type": "enabled"}
+            elif val in {"disabled", "off", "false"}:
+                extra["thinking"] = {"type": "disabled"}
+        return extra
+
     def _chat(self, msg: str, max_tokens: int) -> str | None:
         url = openai_url(self.cfg.get("base_url") or "https://api.deepseek.com", "/chat/completions")
+        reasoning = self._reasoning_params()
+        thinking_enabled = bool(
+            reasoning.get("reasoning_effort")
+            or (isinstance(reasoning.get("thinking"), dict) and reasoning["thinking"].get("type") == "enabled")
+        )
+        effective_max_tokens = max_tokens
+        if thinking_enabled:
+            floor = int(self.cfg.get("reasoning_max_tokens") or min(max_tokens * 3, 8192))
+            effective_max_tokens = max(max_tokens, floor)
         body = {
             "model": self.cfg.get("model") or "deepseek-flash",
             "temperature": float(self.cfg.get("temperature", 0.1)),
-            "max_tokens": max_tokens,
+            "max_tokens": effective_max_tokens,
             "messages": [{"role": "user", "content": msg}],
         }
         use_json = bool(self.cfg.get("json_mode", True))
+        use_reasoning = bool(reasoning)
+        use_temp = True
         attempts = max(1, int(self.cfg.get("max_retries", 2)))
-        for i in range(attempts):
+        budget = attempts + (1 if use_json else 0) + (1 if use_reasoning else 0)
+        for _ in range(budget):
             payload = dict(body)
+            if not use_temp:
+                payload.pop("temperature", None)
             if use_json:
                 payload["response_format"] = {"type": "json_object"}
+            if use_reasoning:
+                payload.update(reasoning)
             r = request(
                 "POST", url, timeout=90, retries=2,
                 headers={"Authorization": f"Bearer {self.cfg['api_key']}"},
                 json=payload, pace=0,
             )
-            if r is not None and r.status_code == 400 and use_json:
-                log.info("LLM rejected json_mode; retrying without response_format")
-                use_json = False
-                continue
+            if r is not None and r.status_code == 400:
+                err_low = (r.text or "").lower()
+                if use_temp and "temperature" in err_low:
+                    log.info("LLM rejected temperature; retrying without temperature")
+                    use_temp = False
+                    continue
+                if use_reasoning and (any(k in err_low for k in ("reasoning", "thinking")) or not use_json):
+                    log.info("LLM rejected reasoning/thinking params; retrying without them")
+                    use_reasoning = False
+                    continue
+                if use_json:
+                    log.info("LLM rejected json_mode; retrying without response_format")
+                    use_json = False
+                    continue
             if r is None or r.status_code != 200:
                 log.debug("LLM error: %s", None if r is None else r.text[:200])
                 continue

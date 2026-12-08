@@ -41,7 +41,8 @@ _OFF_VEHICLE = re.compile(
     r"\blegged\b|\bhumanoid\b|\bquadruped\b|\bbiped\b|"
     r"\bdrone\b|\buav\b|unmanned aerial|quadrotor|quadcopter|"
     r"surgical robot|household robot|domestic robot|mobile manipulator|"
-    r"multi[- ]robot)",
+    r"multi[- ]robot|railway|locomotive|high[- ]speed train|train control|"
+    r"agricultural robot|fruit harvesting|crop harvesting|epidemic model)",
     re.I,
 )
 

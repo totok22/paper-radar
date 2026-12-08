@@ -22,6 +22,19 @@ ARXIV = "https://export.arxiv.org/api/query"
 _ARXIV = re.compile(r"(?:[a-z.\-]+/\d{7}|\d{4}\.\d{4,5})", re.I)
 _DOI = re.compile(r"10\.\d{4,9}/[^\s]+", re.I)
 _AUTHOR = re.compile(r"(?:A\d+|OPENALEX:A\d+|S2:\d+|(?:ORCID:)?\d{4}-\d{4}-\d{4}-\d{3}[\dX])", re.I)
+_EARLY_ACCESS_RE = re.compile(
+    r"\b(early access|early view|article in press|online first|uncorrected proof|advance online)\b", re.I
+)
+_ACCEPTED_COMMENT_RE = re.compile(
+    r"\b(accept(?:ed)?|to appear|published in|camera[- ]ready|oral|spotlight|in proceedings)\b", re.I
+)
+PUB_STATUS_LABELS = {
+    "published": "正式见刊",
+    "early_access": "Early Access",
+    "accepted": "备注录用",
+    "preprint": "预印本",
+    "unknown": "待核实",
+}
 
 
 def author_id(value: str) -> str:
@@ -107,6 +120,20 @@ def _arxiv_meta(aid):
     return parse_arxiv_atom(response.text).get(aid) or {}
 
 
+def _arxiv_meta_batch(arxiv_ids: list[str]) -> dict[str, dict]:
+    ids = list(dict.fromkeys(aid for aid in (norm_arxiv(v) for v in arxiv_ids) if aid))
+    if not ids:
+        return {}
+    out: dict[str, dict] = {}
+    for start in range(0, len(ids), 40):
+        chunk = ids[start:start + 40]
+        response = request("GET", ARXIV, params={"id_list": ",".join(chunk)}, timeout=20, retries=1)
+        if response is None or response.status_code != 200:
+            continue
+        out.update(parse_arxiv_atom(response.text))
+    return out
+
+
 def _author_overlap(left, right):
     a, b = [norm_title(name) for name in left], [norm_title(name) for name in right]
     return bool(set(a) & set(b) or {name.split()[-1] for name in a if name} &
@@ -116,16 +143,17 @@ def _author_overlap(left, right):
 def _version(message):
     info = biblio_from_crossref(message)
     return {"doi": info["doi"], "venue": info["venue"], "title": (message.get("title") or [""])[0],
+            "type": message.get("type", ""),
             "volume": message.get("volume", ""), "issue": message.get("issue", ""),
             "pages": message.get("page") or message.get("article-number") or "",
             "year": info["published"][:4], "checked_at": now()}
 
 
-def find_version(cfg, entry):
+def find_version(cfg, entry, *, preprint=None):
     aid = entry.get("arxiv_id")
     if not aid:
         return None
-    preprint = _arxiv_meta(aid)
+    preprint = _arxiv_meta(aid) if preprint is None else preprint
     arxiv_doi = f"10.48550/arxiv.{aid}"
     source = crossref(arxiv_doi)
     related = (source.get("relation") or {}).get("is-preprint-of") or []
@@ -144,18 +172,157 @@ def find_version(cfg, entry):
     works = _openalex(cfg, search=title, per_page=5).get("results") or []
     for work in works:
         p = _to_paper(work, "openalex")
-        if p.doi and p.doi != arxiv_doi and p.venue and work.get("type") == "article":
+        if p.doi and p.doi != arxiv_doi and p.venue and work.get("type") in {"article", "proceedings-article"}:
             if titles_match(title, p.title, 0.94) and _author_overlap(authors, p.authors):
                 result = crossref(p.doi)
                 if result:
                     return _version(result)
-    data = _json(request("GET", CROSSREF, params={"query.bibliographic": title, "rows": 5,
-                                                 "filter": "type:journal-article"}, timeout=12, retries=1))
+    data = _json(request(
+        "GET", CROSSREF,
+        params={"query.bibliographic": title, "rows": 6,
+                "filter": "type:journal-article,type:proceedings-article"},
+        timeout=12, retries=1,
+    ))
     for result in (data.get("message") or {}).get("items", []):
+        if result.get("type") not in {"journal-article", "proceedings-article"}:
+            continue
         if titles_match(title, (result.get("title") or [""])[0], 0.94):
             if _author_overlap(authors, biblio_from_crossref(result)["authors"]):
                 return _version(result)
     return None
+
+
+def classify_publication_status(paper: Paper, *, version: dict | None = None) -> dict:
+    """Classify a paper's publication tier from formal metadata and arXiv remarks."""
+    if isinstance(version, dict) and version.get("doi") and version.get("venue"):
+        venue = str(version["venue"]).strip()
+        is_early = bool(_EARLY_ACCESS_RE.search(f"{venue} {version.get('pages', '')}"))
+        status = "early_access" if is_early else "published"
+        return {
+            "status": status,
+            "label": PUB_STATUS_LABELS[status],
+            "venue": venue,
+            "formal_doi": norm_doi(version.get("doi")) or "",
+            "evidence": "crossref",
+        }
+
+    venue = (paper.venue or "").strip()
+    comments = (paper.comments or "").strip()
+    is_arxiv_doi = bool(paper.doi and arxiv_from_doi(paper.doi))
+    formal_doi = paper.doi if (paper.doi and not is_arxiv_doi) else ""
+    venue_low = venue.lower()
+    venue_is_formal = bool(
+        venue and not any(repo in venue_low for repo in ("arxiv", "biorxiv", "medrxiv", "ssrn", "preprint"))
+    )
+    source_type = str(paper.signals.get("source_type") or "").lower()
+    cr_type = str(paper.signals.get("crossref_type") or "").lower()
+    pages = str(paper.signals.get("pages") or "")
+
+    if _EARLY_ACCESS_RE.search(f"{venue} {comments} {pages}"):
+        return {
+            "status": "early_access",
+            "label": PUB_STATUS_LABELS["early_access"],
+            "venue": venue,
+            "formal_doi": formal_doi or "",
+            "evidence": cr_type or source_type or "metadata",
+        }
+    if venue_is_formal and (
+        formal_doi
+        or source_type in {"journal", "conference"}
+        or cr_type in {"journal-article", "proceedings-article"}
+    ):
+        return {
+            "status": "published",
+            "label": PUB_STATUS_LABELS["published"],
+            "venue": venue,
+            "formal_doi": formal_doi or "",
+            "evidence": cr_type or source_type or "metadata",
+        }
+    if comments and _ACCEPTED_COMMENT_RE.search(comments):
+        return {
+            "status": "accepted",
+            "label": PUB_STATUS_LABELS["accepted"],
+            "venue": venue or str(paper.signals.get("venue_name") or ""),
+            "formal_doi": "",
+            "evidence": "arxiv_comment",
+        }
+    if paper.arxiv_id or is_arxiv_doi or source_type == "repository" or "arxiv.org" in (paper.url or "").lower():
+        return {
+            "status": "preprint",
+            "label": PUB_STATUS_LABELS["preprint"],
+            "venue": "",
+            "formal_doi": "",
+            "evidence": "arxiv",
+        }
+    if venue_is_formal:
+        return {
+            "status": "published",
+            "label": PUB_STATUS_LABELS["published"],
+            "venue": venue,
+            "formal_doi": formal_doi or "",
+            "evidence": "metadata",
+        }
+    return {
+        "status": "unknown",
+        "label": PUB_STATUS_LABELS["unknown"],
+        "venue": "",
+        "formal_doi": "",
+        "evidence": "metadata",
+    }
+
+
+def apply_publication_status(paper: Paper, info: dict) -> None:
+    """Write classified publication status fields onto `paper` without clobbering IDs."""
+    paper.signals["pub_status"] = info["status"]
+    paper.signals["pub_status_label"] = info["label"]
+    paper.signals["pub_status_evidence"] = info.get("evidence") or ""
+    if info.get("venue") and not paper.venue:
+        paper.venue = info["venue"]
+    if formal_doi := info.get("formal_doi"):
+        paper.signals["formal_doi"] = formal_doi
+        if not paper.doi:
+            paper.doi = formal_doi
+
+
+def verify_papers_status(cfg: dict, papers: list[Paper], *, max_lookups: int = 20) -> int:
+    """Batch-enrich arXiv comments and check Crossref/OpenAlex for formal publication."""
+    need_arxiv = [p.arxiv_id for p in papers if p.arxiv_id and not p.comments]
+    batch_meta = _arxiv_meta_batch(need_arxiv) if need_arxiv else {}
+    for p in papers:
+        if p.arxiv_id and (meta := batch_meta.get(p.arxiv_id)):
+            if meta.get("comments") and not p.comments:
+                p.comments = meta["comments"]
+            if meta.get("doi") and not p.doi:
+                p.doi = meta["doi"]
+            if meta.get("published") and not p.published:
+                p.published = meta["published"]
+
+    verified = 0
+    lookups = 0
+    for p in papers:
+        info = classify_publication_status(p)
+        if p.arxiv_id and info["status"] in {"preprint", "accepted"} and lookups < max_lookups:
+            lookups += 1
+            try:
+                version = find_version(
+                    cfg,
+                    {"arxiv_id": p.arxiv_id, "doi": p.doi, "title": p.title},
+                    preprint=batch_meta.get(p.arxiv_id),
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.info("Version check skipped for %s: %s", p.arxiv_id, exc)
+                version = None
+            if version:
+                info = classify_publication_status(p, version=version)
+                if version.get("volume"):
+                    p.signals["volume"] = version["volume"]
+                if version.get("issue"):
+                    p.signals["issue"] = version["issue"]
+                if version.get("pages"):
+                    p.signals["pages"] = version["pages"]
+                verified += 1
+        apply_publication_status(p, info)
+    return verified
 
 
 def _references(entry, version):

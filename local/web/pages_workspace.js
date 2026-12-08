@@ -367,6 +367,10 @@ function renderDownloadedFilesPanel(files, stats, ctx) {
                   el('div', { style: { fontWeight: '550', color: 'var(--ink)', overflowWrap: 'anywhere' } }, title),
                   el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '3px' } },
                     f.source ? el('span', { class: 'badge badge-accent' }, f.source) : null,
+                    f.pdf_pub_label ? el('span', {
+                      class: `badge${f.pdf_pub_status === 'published' ? ' badge-ok' : (f.pdf_pub_status === 'early_access' ? ' badge-warn' : '')}`,
+                      title: f.pdf_pub_note || '',
+                    }, f.pdf_pub_label) : null,
                     el('span', { class: 'meta-muted num' }, formatBytes(f.size_bytes)),
                     f.pages ? el('span', { class: 'meta-muted num' }, `${f.pages} 页`) : null,
                     f.downloaded_at ? el('span', { class: 'meta-muted num' }, formatTime(f.downloaded_at)) : null,

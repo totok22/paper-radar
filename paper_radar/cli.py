@@ -89,10 +89,12 @@ def main(argv=None):
     f.add_argument("--title", help="未推送过的论文可附标题")
     ui_p = sub.add_parser("ui", help="打开本机控制台")
     ui_p.add_argument("--port", type=int, default=None, help="监听端口（默认 8765，被占用时自动顺延）")
-    init_p = sub.add_parser("init", help="为新用户/Fork 初始化干净配置与空历史")
+    init_p = sub.add_parser("init", help="为新用户/Fork 或独立数据工作空间初始化干净配置与空历史")
     init_p.add_argument("--force", action="store_true", help="覆盖现有 config.yaml 并清空 data/ 历史记录")
     init_p.add_argument("--clean-reports", action="store_true", help="清理 reports/ 中的历史报告文件")
     init_p.add_argument("--local-only", action="store_true", help="纯本地模式：关闭后台自动从 GitHub 拉取")
+    init_p.add_argument("--data-dir", default="", help="初始化独立数据仓库目录（推荐用于云端+本机双仓模式）")
+    init_p.add_argument("--with-workflow", action="store_true", help="生成云端定时工作流 .github/workflows/daily.yml")
     sub.add_parser("recent", help="查看最近推送")
     sub.add_parser("topics", help="查看子方向配置")
     sub.add_parser("validate", help="检查 config.yaml")
@@ -116,6 +118,12 @@ def main(argv=None):
             init_argv.append("--clean-reports")
         if args.local_only:
             init_argv.append("--local-only")
+        if args.data_dir:
+            init_argv.extend(["--root", args.data_dir])
+            if not args.local_only:
+                init_argv.append("--with-workflow")
+        elif args.with_workflow:
+            init_argv.append("--with-workflow")
         init_main(init_argv)
         return
     cfg = load_config(args.config)

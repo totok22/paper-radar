@@ -17,6 +17,7 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from . import __version__
 from .git_state import GitError, GitState, proxy_setting
@@ -150,11 +151,29 @@ def _remote(git):
     remotes = git.output("remote", check=False).split()
     if not remotes:
         raise UpdateError("Git 工作区没有配置远程仓库，无法检查更新")
+    override = git.output("config", "paper-radar.updateRemote", check=False)
+    if override and override in remotes:
+        return override
+    if "upstream" in remotes:
+        return "upstream"
     branch = git.output("branch", "--show-current", check=False)
     configured = git.output("config", f"branch.{branch}.remote", check=False) if branch else ""
     if configured and configured in remotes:
         return configured
     return "origin" if "origin" in remotes else remotes[0]
+
+
+def _sanitize_remote_url(raw: str) -> str:
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if "://" in text:
+        parts = urlsplit(text)
+        host = parts.hostname or ""
+        if parts.port:
+            host = f"{host}:{parts.port}"
+        return urlunsplit((parts.scheme, host, parts.path, "", ""))
+    return text
 
 
 def _tag_records(raw):
@@ -196,6 +215,7 @@ def check_update(channel="stable", *, root=None, proxy=None, timeout=20):
         result["installed_commit"] = head
         remote = _remote(git)
         result["remote"] = remote
+        result["remote_url"] = _sanitize_remote_url(git.output("remote", "get-url", remote, check=False))
         raw = git.output("ls-remote", "--tags", remote, timeout=timeout, env=_network_env())
     except (GitError, OSError, subprocess.SubprocessError) as exc:
         result["can_apply"] = False
@@ -295,7 +315,10 @@ def apply_update(channel, tag, revision, *, root=None, proxy=None, log=None):
         if not target.lower().startswith(revision.lower()):
             raise UpdateError("发布标签已变动或与检查结果不一致，请重新检查更新")
         if git.command("merge-base", "--is-ancestor", "HEAD", target, check=False).returncode:
-            raise UpdateError("当前分支与所选版本已分叉，无法快进更新。请先处理分支上的本地提交。")
+            raise UpdateError(
+                "当前分支与所选版本已分叉，无法快进更新。"
+                "若本地仓库包含个人配置或数据提交，建议改用独立数据工作空间，或先合并上游后再更新。"
+            )
         if log:
             log(f"快进 {old[:7]} → {target[:7]}")
         merged = git.command("merge", "--ff-only", target, check=False)

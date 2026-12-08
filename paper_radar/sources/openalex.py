@@ -78,9 +78,10 @@ def _to_paper(w: dict, src: str) -> Paper:
     if doi and doi.lower().startswith("10.48550/arxiv."):
         aid = aid or doi.split("arxiv.", 1)[-1].split("v")[0]
     venue = ((w.get("primary_location") or {}).get("source") or {}).get("display_name") or ""
+    source_type = ((w.get("primary_location") or {}).get("source") or {}).get("type") or ""
     pdf = _oa_pdf(w)
     cites = w.get("cited_by_count")
-    return Paper(
+    paper = Paper(
         title=w.get("title") or w.get("display_name") or "",
         openalex_id=w.get("id"), abstract_source="openalex",
         abstract=_abstract(w.get("abstract_inverted_index")),
@@ -92,6 +93,17 @@ def _to_paper(w: dict, src: str) -> Paper:
         citation_count=cites if isinstance(cites, int) else None,
         sources=[src],
     )
+    if source_type:
+        paper.signals["source_type"] = str(source_type)
+    biblio = w.get("biblio") or {}
+    if isinstance(biblio, dict):
+        for field_name in ("volume", "issue"):
+            if biblio.get(field_name):
+                paper.signals[field_name] = str(biblio[field_name])
+        first_page, last_page = biblio.get("first_page"), biblio.get("last_page")
+        if first_page:
+            paper.signals["pages"] = f"{first_page}-{last_page}" if last_page and last_page != first_page else str(first_page)
+    return paper
 
 
 class _OpenAlexBase(Source):
@@ -121,6 +133,16 @@ class OpenAlexSource(_OpenAlexBase):
     def fetch(self, topics) -> list[Paper]:
         out, fails = [], 0
         limit = int(self.scfg.get("max_failures", 2))
+        raw_issns = self.scfg.get("issns")
+        if isinstance(raw_issns, dict):
+            issns = [str(v).strip() for v in raw_issns.values() if str(v or "").strip()]
+        elif isinstance(raw_issns, (list, tuple, set)):
+            issns = [str(v).strip() for v in raw_issns if str(v or "").strip()]
+        else:
+            issns = []
+        base_filter = f"from_publication_date:{self.since.isoformat()}"
+        if issns:
+            base_filter += f",primary_location.source.issn:{'|'.join(dict.fromkeys(issns))}"
         for t in topics.values():
             if fails >= limit:
                 log.warning("OpenAlex: repeated failures, skipping remaining topics")
@@ -128,7 +150,7 @@ class OpenAlexSource(_OpenAlexBase):
             queries = [t.query or t.name, *list(getattr(t, "extra_queries", None) or [])]
             topic_failed = False
             for i, q in enumerate(queries):
-                res = self._get({"search": q, "filter": f"from_publication_date:{self.since.isoformat()}",
+                res = self._get({"search": q, "filter": base_filter,
                                  "sort": "relevance_score:desc"})
                 if res is None:
                     # Only the primary query spends the failure budget. Extras are optional.

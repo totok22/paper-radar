@@ -28,6 +28,21 @@ DOWNLOADER = Path.home() / ".agents/skills/nature-downloader/scripts/batch_downl
 WAITING = {"carsi_waiting_user", "login_required", "api_fallback_confirmation_required",
            "carsi_required", "session_expired", "verification_required", "captcha_required",
            "auth_required", "institution_login_required"}
+_PAGE_EARLY_ACCESS = re.compile(
+    r"\b(early access|early view|article in press|online first|uncorrected proof|"
+    r"accepted for publication|this article has been accepted)\b",
+    re.I,
+)
+_PAGE_PREPRINT = re.compile(
+    r"(arxiv\s*:\s*\d{4}\.\d{4,5}|preprint submitted to|under review as a conference paper|working paper)",
+    re.I,
+)
+_PAGE_FORMAL = re.compile(
+    r"(\bvol\.\s*\d+|\bno\.\s*\d+|\bpp\.\s*\d+\s*[-–]\s*\d+|ieee transactions on|"
+    r"international journal of|transportation research part|journal of field robotics|"
+    r"automatica\s+\d+|©\s*20\d{2}\s*ieee|elsevier\s+(?:ltd|b\.v\.))",
+    re.I,
+)
 
 
 def from_history(row):
@@ -65,6 +80,31 @@ def _compact(text):
     return re.sub(r"[^\w]", "", norm_title(text))
 
 
+def inspect_first_page_status(text: str, metadata: dict | None = None) -> dict:
+    """Inspect page-1 header/footer text to distinguish published, Early Access, and preprint PDFs."""
+    meta = metadata or {}
+    blob = "\n".join(part for part in (text or "", meta.get("subject") or "", meta.get("title") or "") if part)
+    if match := _PAGE_EARLY_ACCESS.search(blob):
+        return {
+            "pdf_pub_status": "early_access",
+            "pdf_pub_label": "Early Access",
+            "pdf_pub_note": " ".join(match.group(0).split())[:80],
+        }
+    if match := _PAGE_PREPRINT.search(blob):
+        return {
+            "pdf_pub_status": "preprint",
+            "pdf_pub_label": "预印本/投稿稿",
+            "pdf_pub_note": " ".join(match.group(0).split())[:80],
+        }
+    if match := _PAGE_FORMAL.search(blob):
+        return {
+            "pdf_pub_status": "published",
+            "pdf_pub_label": "正式出版稿",
+            "pdf_pub_note": " ".join(match.group(0).split())[:80],
+        }
+    return {"pdf_pub_status": "unknown", "pdf_pub_label": "", "pdf_pub_note": ""}
+
+
 def validate_file(path: Path, paper: Paper, *, related_titles=()) -> dict:
     import pymupdf
 
@@ -89,7 +129,11 @@ def validate_file(path: Path, paper: Paper, *, related_titles=()) -> dict:
         arxiv_hit = bool(paper.arxiv_id and re.search(r"arxiv\s*:\s*" + re.escape(paper.arxiv_id) + r"(?!\d)", plain))
         if not (title_hit or doi_hit or arxiv_hit):
             raise ValueError("PDF 首页和文档元数据均未匹配题名、DOI 或 arXiv ID")
-        return {"bytes": size, "pages": document.page_count, "sha256": digest}
+        proof = {"bytes": size, "pages": document.page_count, "sha256": digest}
+        page_status = inspect_first_page_status(text, metadata)
+        if page_status["pdf_pub_status"] != "unknown":
+            proof.update(page_status)
+        return proof
 
 
 def _download(url, target):

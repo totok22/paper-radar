@@ -24,9 +24,20 @@ function setNumberValue(obj, key, rawVal, minVal = 0, maxVal = Infinity, isFloat
 }
 
 const PRESET_JOURNALS = [
-  { name: 'TRC', label: 'Transportation Research Part C', issn: '0968-090X' },
+  { name: 'T-RO', label: 'IEEE T-RO', issn: '1552-3098' },
+  { name: 'IJRR', label: 'IJRR', issn: '0278-3649' },
+  { name: 'RA-L', label: 'IEEE RA-L', issn: '2377-3766' },
   { name: 'JFR', label: 'Journal of Field Robotics', issn: '1556-4959' },
   { name: 'T-FR', label: 'IEEE Trans. Field Robotics', issn: '2997-1101' },
+  { name: 'T-ITS', label: 'IEEE T-ITS', issn: '1524-9050' },
+  { name: 'T-IV', label: 'IEEE T-IV', issn: '2379-8858' },
+  { name: 'TVT', label: 'IEEE TVT', issn: '0018-9545' },
+  { name: 'TRC', label: 'Transportation Research Part C', issn: '0968-090X' },
+  { name: 'COMMTR', label: 'COMMTR', issn: '2772-4247' },
+  { name: 'Automatica', label: 'Automatica', issn: '0005-1098' },
+  { name: 'TCST', label: 'IEEE T-CST', issn: '1063-6536' },
+  { name: 'T-MECH', label: 'IEEE/ASME T-MECH', issn: '1083-4435' },
+  { name: 'OJCSYS', label: 'IEEE OJCSYS', issn: '2694-085X' },
   { name: 'ARC', label: 'Annual Reviews in Control', issn: '1367-5788' },
   { name: '机械工程学报', label: '机械工程学报', issn: '0577-6686' },
   { name: '汽车工程', label: '汽车工程', issn: '1000-680X' },
@@ -79,6 +90,9 @@ function ensureConfigSlices(cfg) {
   if (!cfg.feishu || typeof cfg.feishu !== 'object') cfg.feishu = {};
   if (!cfg.weekly || typeof cfg.weekly !== 'object') cfg.weekly = {};
   if (!cfg.zotero || typeof cfg.zotero !== 'object') cfg.zotero = {};
+  if (!cfg.exclusions || typeof cfg.exclusions !== 'object') cfg.exclusions = {};
+  if (!Array.isArray(cfg.exclusions.files)) cfg.exclusions.files = [];
+  if (!Array.isArray(cfg.exclusions.dirs)) cfg.exclusions.dirs = [];
   if (!cfg.local_downloads || typeof cfg.local_downloads !== 'object') cfg.local_downloads = {};
   return cfg;
 }
@@ -2341,6 +2355,7 @@ function renderUpdatesTab(ctx) {
         el('p', { class: 'panel-desc' },
           version ? `当前版本 v${version}` : state.overview ? '当前服务尚未提供版本信息' : '正在读取当前版本…',
           commit ? el('span', { class: 'mono' }, ` · ${commit}`) : null,
+          result?.remote ? el('span', { class: 'mono' }, ` · 更新源 ${result.remote}${result.remote_url ? ` (${result.remote_url})` : ''}`) : null,
         ),
       ),
       el('div', { class: 'view-actions' },
@@ -2373,7 +2388,7 @@ function renderUpdatesTab(ctx) {
         el('option', { value: 'stable' }, '稳定版'),
         el('option', { value: 'beta' }, 'Beta 版'),
       ),
-      el('span', { class: 'field-hint', id: 'update-channel-hint' }, 'Beta 频道也会检查测试版本。'),
+      el('span', { class: 'field-hint', id: 'update-channel-hint' }, 'Beta 频道也会检查测试版本。配置了 upstream 远端时会优先从上游检查更新；将个人数据放在独立工作空间可避免分支分叉。'),
     ),
     el('p', { class: `update-status ${state.updateCheckError ? 'cloud-error' : 'meta-muted'}`, role: 'status' }, status),
     state.updateApplyError ? el('p', { class: 'update-status cloud-error', role: 'alert' }, state.updateApplyError) : null,
@@ -2688,7 +2703,7 @@ function renderSecretsEditor(ctx) {
         },
       }, 'DeepSeek (deepseek-chat)'),
     ),
-    el('div', { class: 'grid-3' },
+    el('div', { class: 'grid-2' },
       renderField({
         key: 'LLM_API_KEY',
         label: 'API Key（LLM_API_KEY）',
@@ -2703,6 +2718,18 @@ function renderSecretsEditor(ctx) {
         key: 'LLM_MODEL',
         label: '模型名称（LLM_MODEL）',
         placeholder: 'deepseek-flash',
+      }),
+      renderField({
+        key: 'LLM_REASONING_EFFORT',
+        label: '思考深度（LLM_REASONING_EFFORT，可选）',
+        options: [
+          ['', '默认（不传参数，推荐常规评审）'],
+          ['low', 'low（轻度思考）'],
+          ['medium', 'medium（中等思考）'],
+          ['high', 'high（深度思考）'],
+          ['none', 'none（显式关闭）'],
+        ],
+        hint: '仅支持推理深度的接口生效；接口不支持时会自动回退。',
       }),
     ),
   );
@@ -3100,7 +3127,49 @@ function renderStorageAndPreferencesTab(ctx) {
         ),
   );
 
-  return el('div', null, downloadDirPanel, prefsPanel, maintenancePanel);
+  const exc = draft?.exclusions;
+  const exclusionPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
+    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
+      el('div', null,
+        titleWithIcon('filter', '本地排除清单（Zotero 之外的已有文献）'),
+        el('p', { class: 'panel-desc' }, '配置本地 Markdown / TXT / JSON 文献清单或 PDF 文件夹，日常运行与主动检索会自动排除其中已收录论文；缺失路径会自动跳过。'),
+      ),
+      draft ? el('button', {
+        type: 'button',
+        class: 'btn btn-primary btn-sm',
+        disabled: state.configBusy,
+        onclick: () => handleSaveConfig(ctx),
+      }, state.configBusy ? '保存中…' : '保存排除路径') : null,
+    ),
+    !draft
+      ? el('p', { class: 'meta-muted' }, '正在加载 config.yaml 配置…')
+      : el('div', { class: 'grid-2' },
+          el('div', { class: 'field', style: { marginBottom: '0' } },
+            el('label', { class: 'field-label', for: 'cfg-exc-files' }, '排除清单文件（exclusions.files，每行一个路径）'),
+            el('textarea', {
+              id: 'cfg-exc-files',
+              class: 'textarea mono',
+              rows: '3',
+              placeholder: '例：~/Documents/papers/PDF清单.md',
+              value: (exc.files || []).join('\n'),
+              oninput: (e) => { exc.files = linesToArray(e.target.value); markDirty(); },
+            }),
+          ),
+          el('div', { class: 'field', style: { marginBottom: '0' } },
+            el('label', { class: 'field-label', for: 'cfg-exc-dirs' }, '本地 PDF 排除目录（exclusions.dirs，每行一个路径）'),
+            el('textarea', {
+              id: 'cfg-exc-dirs',
+              class: 'textarea mono',
+              rows: '3',
+              placeholder: '例：~/Documents/papers/archive',
+              value: (exc.dirs || []).join('\n'),
+              oninput: (e) => { exc.dirs = linesToArray(e.target.value); markDirty(); },
+            }),
+          ),
+        ),
+  );
+
+  return el('div', null, downloadDirPanel, exclusionPanel, prefsPanel, maintenancePanel);
 }
 
 // ---------- Settings Subtab 3: GitHub 连接与多账号 ----------
@@ -3498,7 +3567,7 @@ function renderWorkspacesTab(ctx) {
     el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
       el('div', null,
         titleWithIcon('plus', '添加或初始化工作空间'),
-        el('p', { class: 'panel-desc' }, '绑定已有 config.yaml，或指定新路径并自动初始化模板。'),
+        el('p', { class: 'panel-desc' }, '绑定已有 config.yaml，或指定新目录初始化模板；选择 Hybrid / Cloud 模式时会一并生成引用官方引擎的云端定时工作流，实现程序与个人数据分离。'),
       ),
     ),
     el('div', { class: 'grid-3' },
@@ -3552,7 +3621,7 @@ function renderWorkspacesTab(ctx) {
           checked: Boolean(form.initialize),
           onchange: (e) => { form.initialize = e.target.checked; },
         }),
-        el('span', null, '目录不存在时初始化干净模板'),
+        el('span', null, '目录或配置文件不存在时初始化干净模板（Hybrid / Cloud 含云端工作流）'),
       ),
       el('button', {
         type: 'button',

@@ -64,6 +64,16 @@ def validate_config(cfg: dict) -> list[str]:
             raise ConfigError("lookback_days 必须 ≥ 1")
     except (TypeError, ValueError) as e:
         raise ConfigError(f"lookback_days 必须是整数: {e}") from e
+    exclusions = cfg.get("exclusions") or {}
+    if not isinstance(exclusions, dict):
+        raise ConfigError("exclusions 必须为映射")
+    for key in ("files", "dirs"):
+        if key in exclusions and (
+            not isinstance(exclusions[key], list)
+            or any(not isinstance(item, str) for item in exclusions[key])
+        ):
+            raise ConfigError(f"exclusions.{key} 必须为路径字符串列表")
+
     validate_domain_schedule(cfg)
     return warnings
 

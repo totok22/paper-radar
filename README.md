@@ -38,26 +38,41 @@
 
 > 如果直接 Fork 本仓库，可在 Actions 中运行 `paper-radar init (纯云端初始化)` 并输入 `RESET` 清空示例历史；但公开 Fork 会公开你的研究方向，且后续需要自行合并上游代码更新。
 
-### 方式 2：云端定时 + 本机控制台
+### 方式 2：云端定时 + 本机控制台（推荐：程序与数据双仓分离）
 
 由 GitHub Actions 在云端定时检索并推送，需要阅读历史、主动检索、下载 PDF 或同步本机 Zotero 时再打开本地网页控制台。
 
-1. **准备代码仓库**：Fork 本仓库，或将本仓库完整推送到你自己的 GitHub 私有仓库，并在仓库 **Settings → Actions → General → Workflow permissions** 中开启 **Read and write permissions**。
-2. **克隆并启动控制台**。Windows 使用 `py -3.12 -m local.installer` 安装依赖，使用 `.\.venv\Scripts\python.exe` 启动。
+推荐使用**程序仓库 + 私有数据仓库**分离的方案：你的配置与历史保存在独立私有仓库中，**云端定时会自动使用最新上游引擎，本机控制台也能在「版本与更新」中直接一键更新程序且不与个人数据冲突**。
+
+1. **准备两个本地目录**：
+   - **程序仓库**：直接克隆本官方仓库（不要把个人配置提交到这里）。
+   - **个人数据私有仓库**：在 GitHub 新建一个空白 **Private** 仓库（例如 `paper-radar-data`），在仓库 **Settings → Actions → General → Workflow permissions** 中开启 **Read and write permissions**，然后克隆到本地（例如 `../paper-radar-data`）。
+2. **安装程序并初始化独立数据仓库**（Windows 使用 `py -3.12 -m local.installer` 与 `.\.venv\Scripts\python.exe`）：
 
 ```bash
-git clone <你的仓库地址>
+git clone https://github.com/totok22/paper-radar.git
+git clone <你的私有数据仓库地址> paper-radar-data
 cd paper-radar
 python3 -m local.installer
-.venv/bin/python -m paper_radar init --force --clean-reports
-.venv/bin/python -m paper_radar ui
+.venv/bin/python -m paper_radar init --data-dir ../paper-radar-data
+```
+
+该命令会在 `../paper-radar-data` 自动生成 `config.yaml`、`data/`、`.gitignore` 与引用官方引擎的 `.github/workflows/daily.yml`。把它们推送到你的私有数据仓库后，即可用该数据仓库启动控制台：
+
+```bash
+cd ../paper-radar-data && git add . && git commit -m "init paper-radar data" && git push
+cd ../paper-radar && .venv/bin/python -m paper_radar -c ../paper-radar-data/config.yaml ui
 ```
 
 3. **填写密钥与研究方向**：浏览器打开 [http://127.0.0.1:8765](http://127.0.0.1:8765)。
    - 在 **系统设置 → 密钥与通知** 填入飞书与大模型密钥，点击「发送测试消息」确认飞书可用，再点击「保存全部到本地 .env」和「一键同步到 GitHub Secrets」。
    - 在 **研究方向** 编辑子方向、正负种子与检索源。
-4. **绑定账号（如本机有多个 GitHub 账号）**：在 **系统设置 → GitHub 连接与多账号** 为当前仓库选择要使用的 `gh` 账号（不影响终端其它仓库的登录状态）。
-5. **日常同步**：点击顶部工具栏的 **「拉取云端」** 合并云端定时生成的日报和记录；修改配置或 Zotero 清单后，点击 **「推送配置」** 同步到 GitHub。
+4. **绑定账号（如本机有多个 GitHub 账号）**：在 **系统设置 → GitHub 连接与多账号** 为当前数据仓库选择要使用的 `gh` 账号（不影响终端其它仓库的登录状态）。
+5. **日常同步与程序更新**：
+   - 同步数据：点击顶部工具栏的 **「拉取云端」** 合并云端定时生成的日报和记录；修改配置或 Zotero 清单后，点击 **「推送配置」** 同步到你的私有数据仓库。
+   - 更新程序：上游发布新版本后，进入 **系统设置 → 版本与更新** 点击 **「一键更新」** 并重启控制台即可。
+
+> 若此前已直接 Fork 整仓并将个人数据提交在 Fork 分支中，可给本地仓库添加上游远端（`git remote add upstream https://github.com/totok22/paper-radar.git`），控制台会优先从 `upstream` 检查新版本；因个人数据提交可能导致分支分叉，升级前需先在 GitHub 点 **Sync fork** 或本地合并 `upstream`，也建议逐步迁移到上述双仓模式。
 
 ### 方式 3：纯本机使用（不依赖 GitHub 与飞书）
 

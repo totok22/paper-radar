@@ -16,6 +16,8 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 
+from paper_radar.pdf import ieee_stamp_pdf
+
 DEFAULT_ORDER = ("open_access", "direct_http", "nature_downloader")
 REQUEST_TIMEOUT = 20
 HTML_LIMIT = 1024 * 1024
@@ -208,14 +210,29 @@ class DirectInstitutionalHttpProvider(DownloadProvider):
             self._fetch_file(url, target)
             return self._verified(target, fp.validate_file(target, paper, related_titles=related_titles))
         hint = citation_pdf_url(raw.decode("utf-8", errors="replace"))
-        if not hint:
-            return None
-        absolute = urljoin(final_url, hint)
-        parsed = urlsplit(absolute)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            return None
-        self._fetch_file(absolute, target)
-        return self._verified(target, fp.validate_file(target, paper, related_titles=related_titles))
+        pdf_candidates: list[str] = []
+        if hint:
+            absolute = urljoin(final_url, hint)
+            if stamp := ieee_stamp_pdf(absolute):
+                pdf_candidates.append(stamp)
+            pdf_candidates.append(absolute)
+        for fallback_url in (final_url, url):
+            if stamp := ieee_stamp_pdf(fallback_url):
+                pdf_candidates.append(stamp)
+        last_error: ValueError | None = None
+        for candidate in dict.fromkeys(pdf_candidates):
+            parsed = urlsplit(candidate)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                continue
+            try:
+                self._fetch_file(candidate, target)
+                return self._verified(target, fp.validate_file(target, paper, related_titles=related_titles))
+            except ValueError as exc:
+                target.unlink(missing_ok=True)
+                last_error = exc
+        if last_error is not None:
+            raise last_error
+        return None
 
     def _fetch_file(self, url: str, target: Path) -> None:
         fp = _fetch_pdf()

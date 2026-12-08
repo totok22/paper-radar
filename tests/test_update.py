@@ -321,3 +321,63 @@ def test_installer_uses_official_index_and_git_proxy(mode, monkeypatch, tmp_path
     assert env.get("HTTPS_PROXY") == {
         "inherit": "http://127.0.0.1:8123", "manual": "http://127.0.0.1:7890", "direct": None,
     }[mode]
+
+
+def test_upstream_remote_preferred_over_fork_origin_and_override(repositories, tmp_path):
+    repo = repositories
+    fork = tmp_path / "fork.git"
+    fork.mkdir()
+    _git(fork, "init", "--bare", "-b", "main")
+    _git(repo["checkout"], "remote", "rename", "origin", "upstream")
+    _git(repo["checkout"], "remote", "add", "origin", str(fork))
+    _git(repo["checkout"], "push", "-u", "origin", "main")
+
+    # Release only exists on upstream, not on user's fork origin.
+    _release(repo, "0.2.2", ("v0.2.2",))
+    checked = update.check_update("stable", root=repo["checkout"])
+    assert checked["remote"] == "upstream"
+    assert checked["available"] is True
+    assert checked["latest"]["tag"] == "v0.2.2"
+    assert checked["remote_url"] == str(repo["origin"])
+
+    # Explicit paper-radar.updateRemote overrides upstream preference.
+    _git(repo["checkout"], "config", "paper-radar.updateRemote", "origin")
+    checked_origin = update.check_update("stable", root=repo["checkout"])
+    assert checked_origin["remote"] == "origin"
+    assert checked_origin["available"] is False
+
+    # Embedded credentials in HTTP remote URLs are redacted.
+    assert update._sanitize_remote_url("https://user:secret_token@github.com/totok22/paper-radar.git") == (
+        "https://github.com/totok22/paper-radar.git"
+    )
+
+
+def test_standalone_data_workspace_init_and_cli_data_dir(tmp_path, monkeypatch):
+    from local.workspaces import WorkspaceRegistry
+    from paper_radar import cli
+
+    data_dir = tmp_path / "my-data-repo"
+    cli.main(["init", "--data-dir", str(data_dir)])
+
+    assert (data_dir / "config.yaml").is_file()
+    assert (data_dir / ".gitignore").is_file()
+    assert ".env" in (data_dir / ".gitignore").read_text(encoding="utf-8")
+    assert (data_dir / ".github/workflows/daily.yml").is_file()
+    assert "radar-reusable.yml" in (data_dir / ".github/workflows/daily.yml").read_text(encoding="utf-8")
+    for name in ("pushed.jsonl", "runs.jsonl", "feedback.jsonl", "versions.json", "zotero_manifest.json", "eval_set.json"):
+        assert (data_dir / "data" / name).is_file()
+
+    # WorkspaceRegistry hybrid vs local initialization.
+    monkeypatch.setenv("PAPER_RADAR_WORKSPACES_FILE", str(tmp_path / "workspaces.json"))
+    reg = WorkspaceRegistry(data_dir / "config.yaml")
+
+    hybrid_cfg = tmp_path / "hybrid-ws/config.yaml"
+    reg.add("Hybrid", hybrid_cfg, mode="hybrid", initialize=True)
+    assert (hybrid_cfg.parent / ".github/workflows/daily.yml").is_file()
+    assert (hybrid_cfg.parent / "data/pushed.jsonl").is_file()
+
+    local_cfg = tmp_path / "local-ws/config.yaml"
+    reg.add("Local", local_cfg, mode="local", initialize=True)
+    assert not (local_cfg.parent / ".github/workflows/daily.yml").exists()
+    assert (local_cfg.parent / ".cache/console.json").is_file()
+    assert '"auto_pull": false' in (local_cfg.parent / ".cache/console.json").read_text(encoding="utf-8")

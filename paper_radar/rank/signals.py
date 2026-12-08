@@ -19,12 +19,17 @@ from ..s2 import get_client
 log = logging.getLogger("paper_radar")
 
 TIER1 = ["CoRL", "RSS", "CVPR", "ICCV", "ECCV", "NeurIPS", "ICLR", "ICML", "T-RO", "TRO",
-         "Transactions on Robotics", "Science Robotics", "IJRR", "International Journal of Robotics Research"]
+         "Transactions on Robotics", "Science Robotics", "IJRR", "International Journal of Robotics Research",
+         "Automatica", "Transportation Research Part C", "Journal of Field Robotics", "JFR"]
 TIER2 = ["ICRA", "IROS", "RA-L", "RAL", "Robotics and Automation Letters", "T-ITS",
          "Transactions on Intelligent Transportation", "T-IV", "Transactions on Intelligent Vehicles",
          "TCST", "Control Systems Technology", "Control Engineering Practice",
          "AAAI", "IJCAI", "TVT", "Transactions on Vehicular Technology",
-         "TPAMI", "Pattern Analysis and Machine Intelligence"]
+         "TPAMI", "Pattern Analysis and Machine Intelligence",
+         "IEEE/ASME Transactions on Mechatronics", "T-MECH", "TMECH",
+         "IEEE Transactions on Field Robotics", "T-FR",
+         "Communications in Transportation Research", "COMMTR",
+         "IEEE Open Journal of Control Systems", "OJCSYS", "TRC"]
 TIER3 = ["ITSC", "IV 20", "Intelligent Vehicles Symposium", "WACV", "ACC", "CDC", "L4DC", "Vehicle System Dynamics"]
 ACCEPT = re.compile(r"accept|to appear|published|camera[- ]ready|in proceedings|oral|spotlight", re.I)
 def domain_label(p, domain: dict | None = None) -> str:
@@ -90,6 +95,8 @@ def institution_signal(p) -> tuple[float, str]:
 
 
 def compute_basic(papers, domain=None) -> None:
+    from ..sources.citations import apply_publication_status, classify_publication_status
+
     for p in papers:
         annotate_local(p)
         vs, vname = venue_signal(p)
@@ -107,6 +114,8 @@ def compute_basic(papers, domain=None) -> None:
             "rigor": rs, "rigor_hits": hits[:6],
             "institution": iname, "institution_score": inst,
         })
+        if not p.signals.get("pub_status"):
+            apply_publication_status(p, classify_publication_status(p))
 
 
 def add_hf_upvotes(papers, days: int = 4) -> int:

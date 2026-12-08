@@ -50,6 +50,9 @@ def load_config(path: str | Path, *, check: bool = True) -> dict:
     llm["api_key"] = env("LLM_API_KEY") or llm.get("api_key") or ""
     llm["base_url"] = env("LLM_BASE_URL") or llm.get("base_url") or "https://api.deepseek.com"
     llm["model"] = env("LLM_MODEL") or llm.get("model") or "deepseek-flash"
+    effort = env("LLM_REASONING_EFFORT") or str(llm.get("reasoning_effort") or "")
+    if effort:
+        llm["reasoning_effort"] = effort.strip().lower()
     emb = cfg.setdefault("embedding", {})
     emb["api_key"] = env("EMBED_API_KEY") or emb.get("api_key") or ""
     emb["base_url"] = env("EMBED_BASE_URL") or emb.get("base_url") or ""

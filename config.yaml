@@ -35,10 +35,11 @@ domain:
   exclude: [robotic manipulator, robot manipulator, manipulator arm, robotic arm,
     robot arm, gripper, grasping, end-effector, warehouse, surgical robot, 
         quadrotor, drone, uav, unmanned aerial, humanoid, quadruped, legged, 
-        biped, multi-robot]
+        biped, multi-robot, railway, locomotive, train control, agricultural robot,
+        fruit harvesting, epidemic model]
   embedding_negative: >-
     robotic manipulator arm grasping gripper warehouse surgical robot quadrotor UAV
-    quadruped legged humanoid
+    quadruped legged humanoid railway train agricultural harvesting epidemic model
   direction_gates:
     运动控制:
       require_patterns:
@@ -88,11 +89,16 @@ sources:
       T-IV: 2379-8858
       RA-L: 2377-3766
       T-RO: 1552-3098
+      IJRR: 0278-3649
       TVT: 0018-9545
       TCST: 1063-6536
+      T-MECH: 1083-4435
+      Automatica: 0005-1098
       VSD: 0042-3114             # Vehicle System Dynamics（Taylor & Francis）
       CEP: 0967-0661             # Control Engineering Practice（Elsevier）
       Transportation Research Part C: 0968-090X
+      COMMTR: 2772-4247
+      IEEE OJCSYS: 2694-085X
       Journal of Field Robotics: 1556-4959
       IEEE Transactions on Field Robotics: 2997-1101
       Annual Reviews in Control: 1367-5788
@@ -340,10 +346,9 @@ topics:
       data
     description: >-
       Trajectory feature extraction and clustering of driving data; learning or identifying
-      vehicle dynamics
-      parameters (tire model, cornering stiffness, mass) from data; data-driven /
-      neural vehicle dynamics models,
-      Gaussian-process or physics-informed models for control.
+      ego-vehicle chassis dynamics parameters (tire model, cornering stiffness, mass) from data;
+      data-driven / residual / neural vehicle dynamics models, Gaussian-process or physics-informed
+      models for ego-vehicle control (excluding surrounding-vehicle trajectory prediction).
     positive:
       - {id: "DOI:10.1109/IVS.2015.7225830", title: "Kinematic and Dynamic Vehicle
           Models for Autonomous Driving Control Design"}

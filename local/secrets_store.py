@@ -21,6 +21,7 @@ SECRET_SPECS = [
     {"key": "LLM_API_KEY", "group": "llm", "secret": True, "default": ""},
     {"key": "LLM_BASE_URL", "group": "llm", "secret": False, "default": "https://api.deepseek.com"},
     {"key": "LLM_MODEL", "group": "llm", "secret": False, "default": "deepseek-flash"},
+    {"key": "LLM_REASONING_EFFORT", "group": "llm", "secret": False, "default": ""},
     # Embedding (optional)
     {"key": "EMBED_API_KEY", "group": "embedding", "secret": True, "default": ""},
     {"key": "EMBED_BASE_URL", "group": "embedding", "secret": False, "default": ""},
@@ -169,6 +170,10 @@ class SecretsStore:
                     raise ValueError(f"{key} 须为有效的 http(s) 地址")
             if key == "FEISHU_RECEIVE_ID_TYPE" and val not in {"open_id", "chat_id"}:
                 raise ValueError("FEISHU_RECEIVE_ID_TYPE 须为 open_id 或 chat_id")
+            if key == "LLM_REASONING_EFFORT":
+                val = val.lower()
+                if val not in {"low", "medium", "high", "none"}:
+                    raise ValueError("LLM_REASONING_EFFORT 须为 low、medium、high 或 none")
             cleaned[key] = val
             clear_set.discard(key)
 

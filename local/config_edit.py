@@ -13,7 +13,7 @@ from paper_radar.state import atomic_write, file_lock
 from paper_radar.validate import ConfigError, validate_config
 
 FIELDS = ("lookback_days", "domain", "topics", "schedule", "ranking", "feishu", "pdf",
-          "interests", "zotero", "local_downloads", "weekly")
+          "interests", "zotero", "exclusions", "local_downloads", "weekly")
 # Sections where only the listed subkeys may be read or written. Secrets such as
 # feishu.webhook / feishu.app_secret / zotero.api_key stay out of the Web Console
 # and out of config.yaml.
@@ -27,6 +27,7 @@ SECTION_FIELDS = {
     "interests": ("use_manual_seeds", "use_zotero", "use_feedback", "feedback_scope"),
     "zotero": ("enabled", "library_type", "dedup_enabled", "collection_map",
                "negative_collection_map", "manifest_path", "local_source", "db_path"),
+    "exclusions": ("files", "dirs"),
     "local_downloads": ("dir", "providers", "institutional_fallback", "route_timeout_seconds"),
     "weekly": ("enabled", "weekday", "days", "top_n"),
 }
@@ -34,6 +35,7 @@ SOURCE_FIELDS = {
     "arxiv": ("enabled", "categories", "filtered_categories", "category_keywords",
               "max_results", "lookback_days"),
     "openalex": ("enabled", "per_query", "max_failures", "lookback_days"),
+    "crossref": ("enabled", "issns", "use_configured_journals", "per_query", "enrich_limit", "lookback_days"),
     "journals": ("enabled", "issns", "issn_candidates", "lookback_days", "max_pages", "per_journal"),
     "semantic_scholar": ("enabled", "per_seed_limit", "lookback_days", "min_interval",
                          "max_requests"),

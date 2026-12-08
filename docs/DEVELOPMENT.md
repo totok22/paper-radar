@@ -74,7 +74,7 @@
 | 子命令 | 常用参数 | 说明 |
 |---|---|---|
 | `ui` | — | 启动本机控制台 Web 服务（默认 `http://127.0.0.1:8765`） |
-| `init` | `--force`、`--clean-reports`、`--local-only` | 复制 `config.example.yaml` 并重置 `data/` 历史；`--clean-reports` 删除旧报告；`--local-only` 在 `.cache/console.json` 写入 `auto_pull: false` |
+| `init` | `--force`、`--clean-reports`、`--local-only`、`--data-dir <dir>`、`--with-workflow` | 复制 `config.example.yaml` 并重置 `data/` 历史；`--data-dir` 可在独立目录初始化私有数据仓库（非 `--local-only` 时自动附带 `.gitignore` 与引用官方引擎的 `.github/workflows/daily.yml`）；`--local-only` 写入 `auto_pull: false` |
 | `validate` | — | 加载并校验配置文件，输出告警信息、子方向数与当前 LLM 模型 |
 | `run` | `--dry-run`、`--no-mark`、`--mode {ci,local}`、`--notify {auto,feishu,none}`、`--no-notify`、`--days N` | 执行一次检索、打分与投递流程。`--dry-run` 不发通知且不写推送历史；`--no-mark` 推送但不记入历史；`--no-notify` 优先于 `--notify`，与 `--notify none` 均表示仅写入本地收件箱；`--days` 覆盖 `lookback_days`（须 ≥ 1） |
 | `feedback` | `{like,dislike} <target>`、`--topic <id>`、`--title <str>` | 提交点赞或点踩反馈；`<target>` 支持 paper key（如 `arxiv:2401.00001`）、arXiv ID、DOI 或标题片段 |

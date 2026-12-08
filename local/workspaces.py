@@ -57,7 +57,7 @@ class WorkspaceRegistry:
             if not path.is_file():
                 if not initialize:
                     raise ValueError(f"配置文件不存在：{path}")
-                self._initialize(path)
+                self._initialize(path, mode=mode)
             entry = self._entry(name.strip(), path, mode, description.strip())
             entries.append(entry)
             self._write(entries)
@@ -121,12 +121,11 @@ class WorkspaceRegistry:
         }
 
     @staticmethod
-    def _initialize(path: Path) -> None:
-        root = path.parent
-        if path.name == "config.yaml" and (root / "config.example.yaml").is_file():
-            init_workspace(root)
-        else:
-            template = (_ROOT / "config.example.yaml").read_bytes()
-            (root / "data").mkdir(parents=True, exist_ok=True)
-            with path.open("xb") as config:
-                config.write(template)
+    def _initialize(path: Path, *, mode: str = "local") -> None:
+        init_workspace(
+            path.parent,
+            config_name=path.name,
+            local_only=(mode == "local"),
+            with_workflow=(mode in {"hybrid", "cloud"}),
+            template_root=_ROOT,
+        )

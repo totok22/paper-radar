@@ -24,6 +24,7 @@ const TIME_CHIPS = [
 const SOURCES = [
   { id: 'arxiv', label: 'arXiv' },
   { id: 'openalex', label: 'OpenAlex' },
+  { id: 'crossref', label: 'Crossref 顶刊' },
   { id: 'semantic_scholar', label: 'Semantic Scholar' },
   { id: 'deepseek_search', label: 'DeepSeek 网页检索' },
 ];
@@ -53,6 +54,13 @@ function ensureAdhocForm(state) {
   if (form.topN === undefined) form.topN = form.top_n ?? 20;
   if (form.skipDedup === undefined) form.skipDedup = form.skip_dedup ?? true;
   if (form.useLlm === undefined) form.useLlm = form.use_llm ?? true;
+  if (form.useConfiguredJournals === undefined) {
+    form.useConfiguredJournals = form.use_configured_journals ?? false;
+  }
+  if (form.journalIssnsText === undefined) {
+    form.journalIssnsText = Array.isArray(form.journal_issns) ? form.journal_issns.join(', ') : '';
+  }
+  if (form.verifyStatus === undefined) form.verifyStatus = form.verify_status ?? false;
   if (form.advancedOpen === undefined) form.advancedOpen = false;
   return form;
 }
@@ -412,6 +420,17 @@ export function renderAdhocView(root, ctx) {
               oninput: (e) => { form.customPrompt = e.target.value; },
             }),
           ),
+          el('div', { class: 'field', style: { marginBottom: '0' } },
+            el('label', { class: 'field-label', for: 'adhoc-issns-input' }, '限定期刊 ISSN（可选）'),
+            el('textarea', {
+              id: 'adhoc-issns-input',
+              class: 'textarea mono',
+              rows: '2',
+              placeholder: '逗号或换行分隔，如 1552-3098, 0005-1098',
+              value: form.journalIssnsText,
+              oninput: (e) => { form.journalIssnsText = e.target.value; },
+            }),
+          ),
         ),
         el('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '12px 18px', marginTop: '10px' } },
           el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px' } },
@@ -428,6 +447,22 @@ export function renderAdhocView(root, ctx) {
                 if (Number.isFinite(n) && n >= 1) form.topN = Math.min(50, Math.round(n));
               },
             }),
+          ),
+          el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12.5px' } },
+            el('input', {
+              type: 'checkbox',
+              checked: Boolean(form.useConfiguredJournals),
+              onchange: (e) => { form.useConfiguredJournals = e.target.checked; },
+            }),
+            '仅限已订阅顶刊池',
+          ),
+          el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12.5px' } },
+            el('input', {
+              type: 'checkbox',
+              checked: Boolean(form.verifyStatus),
+              onchange: (e) => { form.verifyStatus = e.target.checked; },
+            }),
+            '核验预印本转正状态',
           ),
           el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '12.5px' } },
             el('input', {
@@ -576,6 +611,8 @@ function renderAdhocResultPane(record, ctx) {
   const statsParts = [
     `候选 ${stats.candidates ?? papers.length} → 入选 ${stats.selected ?? papers.length}`,
     stats.raw != null ? `原始 ${stats.raw}` : '',
+    stats.journal_issns ? `顶刊 ISSN 过滤 ${stats.journal_issns} 本` : '',
+    stats.verified_published ? `核出正式发表 ${stats.verified_published} 篇` : '',
     stats.llm_reviewed ? `LLM 精审 ${stats.llm_reviewed} 篇` : '启发式评分',
     stats.with_pdf ? `可用 PDF ${stats.with_pdf}` : '',
   ].filter(Boolean);
@@ -756,6 +793,9 @@ function renderAdhocPaperRow(p, allKeys, searchId, inboxPaper, ctx) {
               : (p.title || p.key),
           ),
           (signals.venue_name || p.venue) ? el('span', { class: 'sig-tag sig-accent' }, signals.venue_name || p.venue) : null,
+          signals.pub_status_label ? el('span', {
+            class: `sig-tag${signals.pub_status === 'published' ? ' sig-ok' : (signals.pub_status === 'early_access' || signals.pub_status === 'accepted' ? ' sig-accent' : '')}`,
+          }, signals.pub_status_label) : null,
           downloaded
             ? el('span', { class: 'sig-tag sig-ok' }, '本地 PDF')
             : (pdfUrl ? el('span', { class: 'sig-tag sig-accent' }, 'OA') : null),
@@ -874,6 +914,10 @@ async function handleStartAdhocSearch(form, ctx) {
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean);
+  const journalIssns = String(form.journalIssnsText || '')
+    .split(/[\n,;，；\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
   const daysRaw = form.days === '' || form.days === null || form.days === undefined
     ? null
     : Number(form.days);
@@ -886,6 +930,9 @@ async function handleStartAdhocSearch(form, ctx) {
     queries,
     custom_prompt: String(form.customPrompt || '').trim(),
     seed_ids: seedIds,
+    journal_issns: journalIssns,
+    use_configured_journals: Boolean(form.useConfiguredJournals),
+    verify_status: Boolean(form.verifyStatus),
     top_n: topN,
     skip_dedup: Boolean(form.skipDedup),
     use_llm: Boolean(form.useLlm),

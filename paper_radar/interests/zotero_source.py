@@ -162,23 +162,33 @@ def load_local_manifest(cfg, store):
 
 
 def load_manifest(cfg, store):
+    from .exclude_source import load_local_exclusions
+
     manifest = load_local_manifest(cfg, store)
     zcfg = cfg.get("zotero") or {}
-    if not (zcfg.get("enabled") and zcfg.get("library_id") and zcfg.get("api_key")
-            and zcfg.get("dedup_enabled", True)):
-        return manifest
-    library = fetch_web_library(zcfg, store)
-    if not library:
-        return manifest
     fields = ("doi", "arxiv_id", "title_hash")
     records = list(manifest.get("records") or [])
     seen = {tuple(record.get(field) for field in fields) for record in records}
-    for item in library.get("items", []):
-        identifiers = (item["doi"], item["arxiv_id"], title_hash(item["title"]) or None)
-        if any(identifiers) and identifiers not in seen:
-            records.append({field: value for field, value in zip(fields, identifiers) if value})
-            seen.add(identifiers)
-    return {**manifest, "records": records}
+
+    def _append_rows(rows):
+        for row in rows:
+            identifiers = tuple(row.get(field) for field in fields)
+            if any(identifiers) and identifiers not in seen:
+                records.append({field: value for field, value in zip(fields, identifiers) if value})
+                seen.add(identifiers)
+
+    if (zcfg.get("enabled") and zcfg.get("library_id") and zcfg.get("api_key")
+            and zcfg.get("dedup_enabled", True)):
+        library = fetch_web_library(zcfg, store)
+        if library:
+            _append_rows([
+                {"doi": item["doi"], "arxiv_id": item["arxiv_id"], "title_hash": title_hash(item["title"]) or None}
+                for item in library.get("items", [])
+            ])
+    local_rows = load_local_exclusions(cfg, store)
+    if local_rows:
+        _append_rows(local_rows)
+    return {**manifest, "records": records} if records else manifest
 
 
 def excluded(papers, manifest):

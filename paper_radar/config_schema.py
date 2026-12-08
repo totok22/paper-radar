@@ -8,6 +8,7 @@ SCHEDULE_DEFAULTS = {"min_lookback_days": 3, "max_lookback_days": 14, "overlap_d
 FEISHU_DEFAULTS = {"skip_if_empty": True}
 PDF_DEFAULTS = {"push_top_n": 0}
 INTEREST_DEFAULTS = {"use_manual_seeds": True, "use_zotero": True, "use_feedback": True}
+EXCLUSION_DEFAULTS = {"files": [], "dirs": []}
 LOCAL_DOWNLOAD_DEFAULTS = {
     "dir": "",
     "providers": ["open_access", "direct_http", "nature_downloader"],
@@ -49,6 +50,7 @@ def normalize_config(cfg: dict) -> dict:
         ("feishu", FEISHU_DEFAULTS),
         ("pdf", PDF_DEFAULTS),
         ("interests", INTEREST_DEFAULTS),
+        ("exclusions", EXCLUSION_DEFAULTS),
         ("local_downloads", LOCAL_DOWNLOAD_DEFAULTS),
         ("zotero", {"enabled": False}),
     ):

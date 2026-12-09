@@ -121,4 +121,4 @@ jobs:
           PYTHONPATH: _engine
         run: |
           bash _engine/.github/scripts/commit-state.sh "radar: $(date -u +%F) state & report" \
-            data/pushed.jsonl data/feedback.jsonl data/versions.json data/runs.jsonl reports/
+            data/paper_deletions.json data/pushed.jsonl data/feedback.jsonl data/versions.json data/runs.jsonl reports/

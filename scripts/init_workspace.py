@@ -64,6 +64,7 @@ def init_workspace(
     data_dir.mkdir(parents=True, exist_ok=True)
     empty_files = {
         "pushed.jsonl": "",
+        "paper_deletions.json": "{}\n",
         "runs.jsonl": "",
         "feedback.jsonl": "",
         "versions.json": "{}\n",

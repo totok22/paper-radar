@@ -133,9 +133,11 @@ class GitHubCI:
         document = YAML(typ="safe").load(source)
         triggers = document.get("on") or {}
         schedules = triggers.get("schedule") or [] if isinstance(triggers, dict) else []
+        dispatch = (triggers.get("workflow_dispatch") or {}) if isinstance(triggers, dict) else {}
         return {"repository": self.repo, "branch": branch, "state": workflow["state"],
                 "url": f"https://github.com/{self.repo}/actions/workflows/daily.yml", "cron": [row["cron"] for row in schedules if "cron" in row],
                 "can_dispatch": isinstance(triggers, dict) and "workflow_dispatch" in triggers,
+                "can_dispatch_days": isinstance(dispatch, dict) and "days" in (dispatch.get("inputs") or {}),
                 "legacy_history": "data/state.sqlite" in source and "data/pushed.jsonl" not in source,
                 "gh_user": self.gh_user}
 
@@ -143,13 +145,16 @@ class GitHubCI:
         self.api(self.workflow + ("/enable" if enabled else "/disable"), "PUT")
         return {"state": self.api(self.workflow)["state"], "repository": self.repo}
 
-    def dispatch(self):
+    def dispatch(self, days: int | None = None):
         status = self.status()
         if status["state"] != "active" or not status["can_dispatch"]:
             raise GitError("请先恢复云端工作流，再发起立即推送")
-        self.api(self.workflow + "/dispatches", "POST", {
-            "ref": status["branch"], "inputs": {"dry_run": "false"},
-        })
+        inputs = {"dry_run": "false"}
+        if days is not None:
+            if not status["can_dispatch_days"]:
+                raise GitError("当前云端工作流不支持单次设置检索范围")
+            inputs["days"] = str(days)
+        self.api(self.workflow + "/dispatches", "POST", {"ref": status["branch"], "inputs": inputs})
         return {"submitted": True, "url": status["url"]}
 
     def list_secrets(self) -> list[str]:

@@ -280,7 +280,7 @@ def test_llm_reasoning_effort_payload_and_fallback(monkeypatch, tmp_path):
     assert r_default.review([p1]) == 1
     assert "reasoning_effort" not in sent_payloads[0]
     assert "thinking" not in sent_payloads[0]
-    assert sent_payloads[0]["max_tokens"] == 500
+    assert sent_payloads[0]["max_tokens"] == 700
 
     # 2) With reasoning_effort=high: included, max_tokens scaled up, and cleanly downgraded on 400.
     sent_payloads.clear()
@@ -291,7 +291,7 @@ def test_llm_reasoning_effort_payload_and_fallback(monkeypatch, tmp_path):
     p2 = Paper(title="Paper 2", abstract="Off-road vehicle MPC.")
     assert r_high.review([p2]) == 1
     assert sent_payloads[0]["reasoning_effort"] == "high"
-    assert sent_payloads[0]["max_tokens"] >= 1500
+    assert sent_payloads[0]["max_tokens"] >= 2100
     assert "reasoning_effort" not in sent_payloads[1]
 
     # 3) SecretsStore validation & config.py env loading.

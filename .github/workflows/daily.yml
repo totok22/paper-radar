@@ -78,4 +78,5 @@ jobs:
         # dry-run 只看结果：不提交状态或报告，避免污染历史（报告见上面的 artifact）
         if: always() && github.event.inputs.dry_run != 'true'
         run: |
-          bash .github/scripts/commit-state.sh "radar: $(date -u +%F) state & report" data/pushed.jsonl data/feedback.jsonl data/versions.json data/runs.jsonl reports/
+          bash .github/scripts/commit-state.sh "radar: $(date -u +%F) state & report" \
+            data/paper_deletions.json data/pushed.jsonl data/feedback.jsonl data/versions.json data/runs.jsonl reports/

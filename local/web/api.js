@@ -75,17 +75,16 @@ export const api = {
     const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value != null));
     return requestJson(query.size ? `/api/papers?${query}` : '/api/papers');
   },
-  postPaperState: (keys, { inbox_state, dedup_cleared } = {}) => sendJson(
-    '/api/papers/state', 'POST', { keys, inbox_state, dedup_cleared },
+  postPaperState: (keys, { inbox_state, expected, workspace_id } = {}) => sendJson(
+    '/api/papers/state', 'POST', { keys, inbox_state, expected, workspace_id },
+  ),
+  deletePaper: (key, pushedAt, workspaceId) => sendJson(
+    `/api/papers/${encodeURIComponent(key)}`, 'DELETE', { pushed_at: pushedAt, workspace_id: workspaceId },
   ),
   postFeedback: (key, label, { reason, actor, scope } = {}) => sendJson(
     '/api/feedback', 'POST', { key, label, reason, actor, scope },
   ),
   deleteFeedback: (key) => deleteJson(`/api/feedback/${encodeURIComponent(key)}`),
-  postRead: (key, read) => requestJson('/api/read', {
-    method: 'POST',
-    body: JSON.stringify({ key, read: Boolean(read) }),
-  }),
   async postExport(keys, format) {
     let res;
     try {

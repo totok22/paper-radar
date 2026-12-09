@@ -12,16 +12,18 @@ from paper_radar.config_schema import normalize_config
 from paper_radar.state import atomic_write, file_lock
 from paper_radar.validate import ConfigError, validate_config
 
-FIELDS = ("lookback_days", "domain", "topics", "schedule", "ranking", "feishu", "pdf",
+FIELDS = ("lookback_days", "domain", "topics", "schedule", "ranking", "llm", "feishu", "pdf",
           "interests", "zotero", "exclusions", "local_downloads", "weekly")
 # Sections where only the listed subkeys may be read or written. Secrets such as
 # feishu.webhook / feishu.app_secret / zotero.api_key stay out of the Web Console
 # and out of config.yaml.
 SECTION_FIELDS = {
-    "schedule": ("cron", "auto_lookback", "min_lookback_days", "max_lookback_days", "overlap_days"),
+    "schedule": ("cron", "auto_lookback", "lookback_mode", "first_lookback_days",
+                 "min_lookback_days", "max_lookback_days", "overlap_days"),
     "ranking": ("top_k", "min_emb", "min_keep", "direction_keep", "direction_min_emb",
                 "min_relevance", "top_n", "per_direction_min", "direction_mins",
                 "exploration_slots", "mmr_lambda", "per_topic_max"),
+    "llm": ("summary_length", "summary_focus", "evaluation_focus"),
     "feishu": ("skip_if_empty", "max_card_bytes"),
     "pdf": ("push_top_n", "max_bytes"),
     "interests": ("use_manual_seeds", "use_zotero", "use_feedback", "feedback_scope"),
@@ -109,10 +111,10 @@ class ConfigEditor:
                 continue
             value = cfg[key]
             allowed = SECTION_FIELDS.get(key)
-            if allowed is not None and _is_mapping(value):
-                visible[key] = {field: value[field] for field in allowed if field in value}
-            else:
+            if allowed is None:
                 visible[key] = value
+            elif _is_mapping(value):
+                visible[key] = {field: value[field] for field in allowed if field in value}
         sources = cfg.get("sources") or {}
         visible["sources"] = {
             source: {field: (sources.get(source) or {})[field]
@@ -153,13 +155,15 @@ class ConfigEditor:
                 continue
             if not _is_mapping(value):
                 raise ConfigError(f"{key} 必须为映射")
+            editable = {field: value[field] for field in allowed if field in value}
+            if not editable:
+                continue
             section = cfg.get(key)
             if not _is_mapping(section):
                 section = {}
                 cfg[key] = section
-            for field in allowed:
-                if field in value:
-                    _assign(section, field, value[field])
+            for field, submitted in editable.items():
+                _assign(section, field, submitted)
 
     def save(self, changes, revision=None, *, validate_only=False):
         with file_lock(self.lock_path):

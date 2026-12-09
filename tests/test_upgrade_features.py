@@ -95,7 +95,9 @@ def test_example_config_uses_canonical_fields(tmp_path):
     assert {"top_k", "top_n"} <= template["ranking"].keys()
     assert "per_query" in template["sources"]["openalex"]
     assert "queries_per_topic" in template["sources"]["deepseek_search"]
-    assert "overlap_days" in template["schedule"] and "skip_if_empty" in template["feishu"]
+    assert template["schedule"]["lookback_mode"] == "adaptive"
+    assert template["schedule"]["first_lookback_days"] == 14
+    assert "skip_if_empty" in template["feishu"]
     assert "interests" in template and template["zotero"]["enabled"] is False
     cfg = load_config(path)
     assert cfg["_warnings"] == []
@@ -738,7 +740,8 @@ def test_config_editor_round_trips_expanded_sections_and_filters_secrets(config_
                       "feedback_scope": "shared"},
         "feishu": {"skip_if_empty": False, "webhook": WEBHOOK, "app_secret": "fake-app-secret"},
         "zotero": {"enabled": False, "api_key": "fake-web-api-key"},
-        "llm": {"api_key": "fake-llm-api-key"},
+        "llm": {"api_key": "fake-llm-api-key", "summary_length": "detailed",
+                "summary_focus": "优先保留量化结果", "evaluation_focus": "关注开源基线"},
     }
     saved = editor.save(edits, revision)
     raw = config_path.read_text(encoding="utf-8")
@@ -750,7 +753,17 @@ def test_config_editor_round_trips_expanded_sections_and_filters_secrets(config_
     assert cfg["sources"]["arxiv"] == saved["config"]["sources"]["arxiv"] == edits["sources"]["arxiv"]
     assert cfg["feishu"] == saved["config"]["feishu"] == {"skip_if_empty": False}
     assert cfg["zotero"] == {"enabled": False}
+    assert cfg["llm"] == saved["config"]["llm"] == {
+        "summary_length": "detailed", "summary_focus": "优先保留量化结果",
+        "evaluation_focus": "关注开源基线",
+    }
+    assert ConfigEditor.public({"llm": {**cfg["llm"], "api_key": "hidden"}})["llm"] == cfg["llm"]
     assert all(secret not in raw for secret in ("webhook:", "api_key:", "app_secret:", WEBHOOK))
+    with pytest.raises(ConfigError, match="摘要长度"):
+        editor.save({"llm": {"summary_length": "unsupported"}}, saved["revision"])
+    with pytest.raises(ConfigError, match="评价偏好"):
+        editor.save({"llm": {"evaluation_focus": "长" * 241}}, saved["revision"])
+    assert editor.get()["revision"] == saved["revision"]
 
 
 @pytest.fixture
@@ -768,16 +781,67 @@ def console_server(config_path, monkeypatch):
         worker.join(timeout=2)
 
 
-def console_request(server, method, path, payload=None, *, content_type="application/json"):
+def console_request(server, method, path, payload=None, *, content_type="application/json", status=200):
     encoding = {"Content-Type": "application/json"} if payload is not None else {}
     body = json.dumps(payload) if payload is not None else None
     with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=5)) as connection:
         connection.request(method, path, body=body, headers=encoding)
         response = connection.getresponse()
         data = response.read()
-    assert response.status == 200, (method, path, response.status, data.decode("utf-8"))
+    assert response.status == status, (method, path, response.status, data.decode("utf-8"))
     assert response.getheader("Content-Type").startswith(content_type)
     return json.loads(data) if content_type == "application/json" else data
+
+
+def test_inbox_delete_cleans_managed_download_and_accepts_legacy_archive(console_server, state, graph_paper):
+    state.mark_pushed([graph_paper], delivery="local")
+    state.update_paper_state([graph_paper.key], inbox_state="hidden", dedup_cleared=True)
+    call = lambda method, path, payload=None: console_request(console_server, method, path, payload)
+    archive = call("GET", "/api/papers?inbox_state=archived")
+    paper, = archive["papers"]
+    assert paper["inbox_state"] == "archived" and paper["dedup_cleared"]
+    key = quote(paper["key"], safe="")
+    call("POST", "/api/read", {"key": paper["key"], "read": True})
+    call("POST", "/api/feedback", {"key": paper["key"], "label": 1})
+    fetcher = console_server.app.fetcher(state)
+    pdf = fetcher.output / "stored.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    metadata = {"key": paper["key"], "path": str(pdf), "downloaded_at": paper["pushed_at"]}
+    fetcher.record(metadata)
+
+    body = {"pushed_at": paper["pushed_at"], "workspace_id": archive["workspace_id"]}
+    console_request(console_server, "DELETE", f"/api/papers/{key}",
+                    {**body, "workspace_id": "other-workspace"}, status=409)
+    assert pdf.is_file()
+    result = call("DELETE", f"/api/papers/{key}", body)
+    assert result == {"deleted": [paper["key"]]}
+    assert call("GET", "/api/papers")["papers"] == []
+    assert state.feedback_rows() == []
+    assert read_state(state.cache_dir / "read.json") == {}
+    assert not pdf.exists()
+    assert fetcher.indexed() == {}
+    assert read_state(fetcher.log_path)["results"] == []
+    assert call("DELETE", f"/api/papers/{key}", body) == result
+    with pytest.raises(ValueError, match="已删除"):
+        fetcher.record(metadata)
+
+
+def test_archiving_undo_uses_the_version_of_the_change(console_server, state, graph_paper):
+    state.mark_pushed([graph_paper])
+    original, = state.recent_pushed()
+    key = original["key"]
+
+    def move(next_state, expected):
+        return console_request(console_server, "POST", "/api/papers/state", {
+            "keys": [key], "inbox_state": next_state, "expected": {key: expected},
+        })
+
+    archived, = move("archived", original["state_updated_at"])["papers"]
+    assert archived["inbox_state"] == "archived"
+    restored, = move("active", archived["state_updated_at"])["papers"]
+    assert restored["inbox_state"] == "active"
+    assert move("archived", original["state_updated_at"])["papers"] == []
+    assert state.seen_keys() == {key}
 
 
 def test_upgraded_console_endpoints_over_http(console_server, state, config_path, graph_paper):

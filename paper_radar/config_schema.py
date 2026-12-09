@@ -5,10 +5,18 @@ from copy import deepcopy
 
 
 SCHEDULE_DEFAULTS = {"min_lookback_days": 3, "max_lookback_days": 14, "overlap_days": 1}
+FIRST_LOOKBACK_DAYS = 14
 FEISHU_DEFAULTS = {"skip_if_empty": True}
 PDF_DEFAULTS = {"push_top_n": 0}
 INTEREST_DEFAULTS = {"use_manual_seeds": True, "use_zotero": True, "use_feedback": True}
 EXCLUSION_DEFAULTS = {"files": [], "dirs": []}
+SUMMARY_LENGTHS = {
+    "brief": ("2–3", 90, 150),
+    "standard": ("3–5", 160, 240),
+    "detailed": ("4–6", 240, 360),
+}
+DEFAULT_SUMMARY_LENGTH = "standard"
+WRITING_FOCUS_LIMIT = 240
 LOCAL_DOWNLOAD_DEFAULTS = {
     "dir": "",
     "providers": ["open_access", "direct_http", "nature_downloader"],

@@ -4,10 +4,14 @@ import json
 import logging
 from collections import OrderedDict
 from contextlib import closing
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from inspect import signature
+from math import ceil
 
-from .config_schema import FEISHU_DEFAULTS, PDF_DEFAULTS, SCHEDULE_DEFAULTS, aliased_value
+from croniter import CroniterBadDateError, croniter
+
+from .config_schema import FEISHU_DEFAULTS, FIRST_LOOKBACK_DAYS, PDF_DEFAULTS, SCHEDULE_DEFAULTS, aliased_value
 from .dedup import dedup
 from .interests import build_topics
 from .interests.seeds import enrich_seed_texts
@@ -30,22 +34,65 @@ from .weekly import maybe_weekly
 log = logging.getLogger("paper_radar")
 
 
-def effective_lookback(cfg: dict, runs: list[dict], *, today=None) -> int:
-    if cfg.get("_days_override") is not None:
-        return int(cfg["_days_override"])
+@dataclass(frozen=True)
+class Lookback:
+    days: int
+    omitted_days: int = 0
+    partial_override: bool = False
+
+
+def _adaptive_limit(cron: str | None, current: datetime) -> int:
+    if not cron:
+        return 30
+    try:
+        current = current.astimezone(timezone.utc)
+        previous = croniter(cron, current + timedelta(seconds=1)).get_prev(datetime)
+        upcoming = croniter(cron, current).get_next(datetime)
+    except CroniterBadDateError:
+        return 30
+    # Leave room for at least one missed run even for schedules longer than a week.
+    interval = ceil((upcoming - previous) / timedelta(days=1))
+    return max(30, 2 * interval + 2)
+
+
+def _planned_lookback(cfg: dict, runs: list[dict], current: datetime) -> Lookback:
     base = int(cfg.get("lookback_days", 3))
     schedule = SCHEDULE_DEFAULTS | (cfg.get("schedule") or {})
-    if not schedule.get("auto_lookback"):
-        return base
-    current = today or datetime.now(timezone.utc)
+    mode = schedule.get("lookback_mode", "custom" if schedule.get("auto_lookback") else "fixed")
+    if mode == "fixed":
+        return Lookback(base)
     for run in runs:
-        if run.get("success", True) and not run.get("dry_run") and not (run.get("stats") or {}).get("no_mark"):
-            at = datetime.fromisoformat(run["at"])
-            if at.tzinfo is None:
-                at = at.replace(tzinfo=timezone.utc)
-            delta = (current - at).days + int(schedule["overlap_days"])
-            return min(int(schedule["max_lookback_days"]), max(int(schedule["min_lookback_days"]), delta))
-    return base
+        stats = run.get("stats") or {}
+        if (not run.get("success", True) or run.get("dry_run")
+                or stats.get("no_mark") or stats.get("lookback_partial_override")):
+            continue
+        at = datetime.fromisoformat(run["at"])
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        if mode == "adaptive":
+            through = stats.get("lookback_through")
+            last_date = date.fromisoformat(through) if through else at.astimezone(current.tzinfo).date()
+            requested = max(3, (current.date() - last_date).days + 2)
+            days = min(_adaptive_limit(schedule.get("cron"), current), requested)
+            return Lookback(days, omitted_days=requested - days)
+        delta = (current - at).days + int(schedule["overlap_days"])
+        days = min(int(schedule["max_lookback_days"]), max(int(schedule["min_lookback_days"]), delta))
+        return Lookback(days, omitted_days=max(0, delta - days))
+    default = FIRST_LOOKBACK_DAYS if mode == "adaptive" else base
+    return Lookback(int(schedule.get("first_lookback_days", default)))
+
+
+def _lookback(cfg: dict, runs: list[dict], current: datetime) -> Lookback:
+    override = cfg.get("_days_override")
+    if override is None:
+        return _planned_lookback(cfg, runs, current)
+    adaptive = (cfg.get("schedule") or {}).get("lookback_mode") == "adaptive"
+    days = int(override)
+    return Lookback(days, partial_override=adaptive and days < _planned_lookback(cfg, runs, current).days)
+
+
+def effective_lookback(cfg: dict, runs: list[dict], *, today=None) -> int:
+    return _lookback(cfg, runs, today or datetime.now().astimezone()).days
 
 
 def _mark_pushed(store: Store, papers: list, delivery: str) -> None:
@@ -60,7 +107,19 @@ def _mark_pushed(store: Store, papers: list, delivery: str) -> None:
 
 def run(cfg: dict, dry_run: bool = False, no_mark: bool = False, *, mode: str = "ci", notify: str = "auto") -> dict:
     with closing(Store(cfg.get("state_db", "data/state.sqlite"))) as store:
-        cfg = {**cfg, "lookback_days": effective_lookback(cfg, store.runs())}
+        current = datetime.now().astimezone()
+        window = _lookback(cfg, store.runs(), current)
+        window_stats = {
+            "lookback_from": (current.date() - timedelta(days=window.days)).isoformat(),
+            "lookback_through": current.date().isoformat(),
+            "lookback_omitted_days": window.omitted_days,
+            "lookback_partial_override": window.partial_override,
+        }
+        log.info("本次检索基础范围 %s 至 %s（回溯 %d 天）",
+                 window_stats["lookback_from"], window_stats["lookback_through"], window.days)
+        if window.omitted_days:
+            log.warning("有 %d 天超出自动补查范围，可手动扩大范围补查", window.omitted_days)
+        cfg = {**cfg, "lookback_days": window.days, "_lookback_stats": window_stats}
         try:
             result = _run(cfg, store, dry_run, no_mark, mode=mode, notify=notify)
         except Exception as exc:
@@ -68,6 +127,7 @@ def run(cfg: dict, dry_run: bool = False, no_mark: bool = False, *, mode: str = 
                           dry_run=dry_run, success=False)
             raise
         stats = result["stats"]
+        stats.update(window_stats)
         store.log_run(stats, mode=mode, dry_run=dry_run,
                       success=not stats.get("delivery_failed") and not stats.get("all_sources_failed"))
         return result
@@ -210,6 +270,7 @@ def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool, *, mode: str = "
     today = shanghai_today()
     stats = {
         "lookback_days": cfg["lookback_days"], "no_mark": no_mark,
+        **cfg.get("_lookback_stats", {}),
         "failed_sources": failed_sources,
         "all_sources_failed": bool(failed_sources) and all(name in failed_sources for name in per_source if ":" not in name),
         "per_source": dict(per_source), "raw": len(raw), "candidates": len(cands),

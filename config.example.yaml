@@ -2,7 +2,7 @@
 # 密钥一律保存在本地 .env 或 GitHub Secrets，不要写进本文件。
 # 新用户可直接运行 `python -m paper_radar init`（或云端运行 init 工作流）生成干净配置。
 
-lookback_days: 3            # 默认召回最近 N 天
+lookback_days: 3            # 选择固定范围时，每次检索的天数
 state_db: data/state.sqlite # 旧库兼容入口；持久记录写入 data/*.jsonl，缓存写入 .cache/
 report_dir: reports
 dedup_fuzzy: 0.93
@@ -10,9 +10,8 @@ dedup_fuzzy: 0.93
 schedule:
   cron: "30 0 * * 1"        # 00:30 UTC 每周一 = 北京时间每周一 08:30
   auto_lookback: true
-  min_lookback_days: 3
-  max_lookback_days: 14
-  overlap_days: 1           # 额外回溯天数，用于补查延迟收录的论文
+  lookback_mode: adaptive    # 后续自动接着上次成功的检索补查
+  first_lookback_days: 14    # 没有成功运行记录时，检索最近两周
 
 # 领域过滤：通用模板默认关闭；如需强限定特定研究领域，设为 true 并填写关键词
 domain:
@@ -89,6 +88,9 @@ llm:
   base_url: https://api.deepseek.com
   model: deepseek-flash
   reasoning_effort: ""      # 可选：low / medium / high / none；留空使用默认模式
+  summary_length: standard  # brief / standard / detailed
+  summary_focus: ""          # 可选，例如「优先保留基线与量化结果」
+  evaluation_focus: ""       # 可选，例如「关注是否在真实场景验证」
   batch_size: 4
   temperature: 0.2
   timeout: 90

@@ -8,7 +8,10 @@ from pathlib import Path
 from uuid import uuid4
 
 from .models import Paper, norm_arxiv, norm_doi, norm_title
-from .state import atomic_write, feedback_order, file_lock, format_state, merge_state, read_state, timestamp_key
+from .state import (
+    PAPER_DELETIONS, PAPER_HISTORY, atomic_write, deletion_id, feedback_order, file_lock, format_state,
+    live_paper_history, merge_state, paper_identifiers, read_state, timestamp_key,
+)
 
 DEFAULT_STATE_DB = "data/state.sqlite"
 CACHE_SCHEMA = "CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, v TEXT, created_at TEXT)"
@@ -81,11 +84,17 @@ class Store:
             atomic_write(marker, "migrated\n")
 
     def _read(self, name: str):
-        return read_state(self.data_dir / name)
+        rows = read_state(self.data_dir / name)
+        return live_paper_history(name, rows, self.paper_deletions()) if name in PAPER_HISTORY else rows
+
+    def paper_deletions(self) -> dict:
+        return read_state(self.data_dir / PAPER_DELETIONS)
 
     def _merge_unlocked(self, name: str, rows) -> None:
         path = self.data_dir / name
-        atomic_write(path, format_state(name, merge_state(name, self._read(name), rows)))
+        deletions = self.paper_deletions() if name in PAPER_HISTORY else None
+        merged = merge_state(name, read_state(path), rows, deletions=deletions)
+        atomic_write(path, format_state(name, merged))
 
     def merge(self, name: str, rows) -> None:
         with file_lock(self.lock_path):
@@ -96,10 +105,7 @@ class Store:
         for row in self._read("pushed.jsonl"):
             if row.get("dedup_cleared") is True:
                 continue
-            keys.add(row["key"])
-            for field, prefix in (("arxiv_id", "arxiv"), ("doi", "doi"), ("openalex_id", "openalex")):
-                if row.get(field):
-                    keys.add(f"{prefix}:{row[field]}")
+            keys.update(paper_identifiers(row))
         for aid, version in self.versions().items():
             pair = {f"arxiv:{aid}", f"doi:{version['doi']}"} if version.get("doi") else {f"arxiv:{aid}"}
             if keys & pair:
@@ -146,14 +152,16 @@ class Store:
         return rows[:limit]
 
     def update_paper_state(self, keys: list[str], *, inbox_state: str | None = None,
-                           dedup_cleared: bool | None = None) -> list[dict]:
+                           dedup_cleared: bool | None = None, expected: dict | None = None) -> list[dict]:
         if inbox_state is not None and inbox_state not in INBOX_STATES:
             raise ValueError(f"Invalid inbox state: {inbox_state!r}")
         selected = set(keys)
         if not selected:
             return []
         with file_lock(self.lock_path):
-            rows = [row for row in self._read("pushed.jsonl") if row["key"] in selected]
+            rows = [row for row in self._read("pushed.jsonl") if row["key"] in selected
+                    and (expected is None or expected.get(row["key"]) ==
+                         (row.get("state_updated_at") or row["pushed_at"]))]
             at = now()
             for row in rows:
                 row["state_updated_at"] = at
@@ -165,15 +173,49 @@ class Store:
                 self._merge_unlocked("pushed.jsonl", rows)
         return rows
 
+    def delete_paper(self, key: str, pushed_at: str) -> list[str]:
+        """Forget this recommendation and exact aliases. A later delivery is a new record."""
+        with file_lock(self.lock_path):
+            rows = self._read("pushed.jsonl")
+            row = next((row for row in rows if row["key"] == key), None)
+            cutoffs = self.paper_deletions()
+            if row is None:
+                if cutoffs.get(deletion_id(key), "") < timestamp_key(pushed_at):
+                    return []
+                keys = [key]  # A retry can finish cleaning up after the deletion was recorded.
+            else:
+                if row["pushed_at"] != pushed_at:
+                    raise ValueError("论文已重新推荐，请刷新后再删除")
+                identifiers = paper_identifiers(row)
+                related = [(item["key"], paper_identifiers(item)) for item in rows]
+                related.extend((None, paper_identifiers({**version, "arxiv_id": aid}))
+                               for aid, version in self.versions().items())
+                while True:
+                    expanded = identifiers.union(*(ids for _, ids in related if ids & identifiers))
+                    if expanded == identifiers:
+                        break
+                    identifiers = expanded
+                keys = [other for other, ids in related if other is not None and ids & identifiers]
+                cutoff = max(timestamp_key(now()),
+                             *(timestamp_key(item["pushed_at"]) for item in rows if item["key"] in keys))
+                self._merge_unlocked(PAPER_DELETIONS, {deletion_id(ident): cutoff for ident in identifiers})
+
+            # Record the deletion first so interrupted cleanup cannot restore paper data.
+            for name in PAPER_HISTORY:
+                if (self.data_dir / name).is_file():
+                    self._merge_unlocked(name, [])
+            return keys
+
     def pushed_since(self, days: int):
         cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
         return sorted((r for r in self._read("pushed.jsonl") if r["pushed_at"] >= cutoff),
                       key=lambda r: r["score"] or 0, reverse=True)
 
     def add_feedback(self, key: str, label: int, topic: str, title: str, s2_ref: str | None,
-                     *, reason: str = "", actor: str = "", scope: str = "shared") -> None:
+                     *, reason: str = "", actor: str = "", scope: str = "shared", pushed_at: str = "") -> None:
         row = {"key": key, "label": label, "topic": topic, "title": title, "s2_ref": s2_ref}
-        row.update({k: v for k, v in (("reason", reason), ("actor", actor), ("scope", scope)) if v})
+        row.update({k: v for k, v in (("reason", reason), ("actor", actor), ("scope", scope),
+                                      ("pushed_at", pushed_at)) if v})
         with file_lock(self.lock_path):
             row["created_at"] = now()
             self._merge_unlocked("feedback.jsonl", [row])

@@ -9,7 +9,9 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from .store import read_legacy
-from .state import STATE_FILES, atomic_write, file_lock, format_state, merge_state, parse_state
+from .state import (
+    PAPER_DELETIONS, PAPER_HISTORY, STATE_FILES, atomic_write, file_lock, format_state, merge_state, parse_state,
+)
 
 HISTORY = tuple(f"data/{name}" for name in STATE_FILES)
 LOCAL_SETTINGS = ("config.yaml", ".github/workflows/daily.yml", "data/zotero_manifest.json")
@@ -129,11 +131,11 @@ class GitState:
         path = self.root / name
         return path.read_text(encoding="utf-8") if path.is_file() else None
 
-    def merge_file(self, name, local, peer, base):
+    def merge_file(self, name, local, peer, base, *, deletions=None):
         if name in HISTORY:
             basename = Path(name).name
             return format_state(basename, merge_state(basename, parse_state(basename, peer or ""),
-                                                     parse_state(basename, local or "")))
+                                                     parse_state(basename, local or ""), deletions=deletions))
         if local is None or local == base or local == peer:
             return peer
         if peer == base or peer is None:
@@ -167,6 +169,7 @@ class GitState:
                     subprocess.run(["git", "cat-file", "blob", blob], cwd=self.root, stdout=stream,
                                    check=True, timeout=60)
                 legacy = read_legacy(snapshot)
+        deletions = {}
         for name in HISTORY:
             basename = Path(name).name
             path = data_dir / basename
@@ -175,8 +178,10 @@ class GitState:
             if basename in legacy:
                 remote = merge_state(basename, legacy[basename], parse_state(basename, incoming or ""))
                 incoming = format_state(basename, remote)
-            if incoming is not None:
-                merged = self.merge_file(name, current, incoming, None)
+            if incoming is not None or (current is not None and deletions and basename in PAPER_HISTORY):
+                merged = self.merge_file(name, current, incoming, None, deletions=deletions)
+                if basename == PAPER_DELETIONS:
+                    deletions = parse_state(basename, merged)
                 if merged != current:
                     changes[path] = merged
         for path, content in changes.items():
@@ -243,38 +248,50 @@ class GitState:
                 raise GitError(result.stderr.strip() or "云端周期发布失败，请刷新后重试")
             return {"revision": target, "branch": branch, "cron": cron, "updated": list(changes)}
 
-    def push(self, message, *, paths=(*HISTORY, *LOCAL_SETTINGS), branch=None, attempts=3):
+    def push(self, message, *, paths=(*HISTORY, *LOCAL_SETTINGS), branch=None, attempts=3, data_dir=None):
+        data_dir = data_dir or self.root / "data"
         with file_lock(self.lock_path):
             remote, branch = self.upstream(branch)
             head = self.output("rev-parse", "HEAD")
-            snapshots = {name: self.working_file(name) for name in paths}
+            deletion_path = f"data/{PAPER_DELETIONS}"
+            paper_paths = tuple(f"data/{name}" for name in PAPER_HISTORY)
+            if deletion_path in paths:
+                paths = dict.fromkeys([*paths, *paper_paths])
+            snapshots = {}
+            for name in paths:
+                if name in HISTORY:
+                    file = data_dir / Path(name).name
+                    snapshots[name] = file.read_text(encoding="utf-8") if file.is_file() else None
+                else:
+                    snapshots[name] = self.working_file(name)
+            local_deletions = snapshots.get(deletion_path) or ""
             for attempt in range(attempts):
                 peer = self.fetch(remote, branch)
                 base = self.output("merge-base", head, peer, check=False)
                 changes = {}
                 skipped = []
+                remote_deletions = self.revision_file(peer, deletion_path) or ""
+                deletions = parse_state(PAPER_DELETIONS, self.merge_file(
+                    deletion_path, local_deletions, remote_deletions, None))
                 for name, local in snapshots.items():
                     incoming = self.revision_file(peer, name)
                     script = ".github/scripts/commit-state.sh"
                     if name == WORKFLOW and local and script in local and not self.revision_file(peer, script):
                         skipped.append(name)
                         continue
-                    if local is None or local == incoming:
+                    clean_history = bool(deletions and name in paper_paths and incoming is not None)
+                    if (local is None or local == incoming) and not clean_history:
                         continue
                     prior = self.revision_file(base, name) if base else None
-                    merged = self.merge_file(name, local, incoming, prior)
-                    if merged is not None:
+                    merged = self.merge_file(name, local, incoming, prior, deletions=deletions)
+                    if merged is not None and merged != incoming:
                         changes[name] = merged
                 target, result = self._publish(peer, remote, branch, message, changes)
                 if result is not None and result.returncode:
                     if attempt + 1 == attempts:
                         raise GitError(result.stderr.strip() or "Git 推送失败")
                     continue
-                for name in HISTORY:
-                    current = self.working_file(name)
-                    incoming = changes.get(name) or self.revision_file(target, name)
-                    if incoming is not None and incoming != current:
-                        atomic_write(self.root / name, incoming)
+                self._import_history(target, data_dir)
                 return {"revision": target, "updated": list(changes), "skipped": skipped}
         raise GitError("Git 推送失败")
 

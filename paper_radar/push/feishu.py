@@ -59,7 +59,9 @@ def _buttons(p) -> list[dict]:
 def paper_md(i: int, p, topics) -> str:
     t = topics.get(p.best_topic)
     L = p.llm or {}
-    tldr = sanitize_text(L.get("tldr") or ((p.abstract or "")[:120] + "…"))[:80]
+    tldr = sanitize_text(L.get("tldr") or (p.abstract or ""))
+    if len(tldr) > 80:
+        tldr = tldr[:79].rstrip() + "…"
     score = p.final_score * 10
     badge = "🟢" if score >= 7 else "🔵" if score >= 5 else "⚪"
     flags = []

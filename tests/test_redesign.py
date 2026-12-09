@@ -195,6 +195,57 @@ def test_git_state_union_and_unrelated_index(tmp_path, monkeypatch):
     assert "schedule: weekly" in _git(origin, "show", "main:config.yaml")
 
 
+def test_git_deletion_blocks_stale_history_and_accepts_a_later_recommendation(tmp_path, monkeypatch):
+    for name in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{name}_NAME", "Radar Test")
+        monkeypatch.setenv(f"GIT_{name}_EMAIL", "test@example.test")
+    origin, cloud, local = (tmp_path / name for name in ("origin", "cloud", "local"))
+    origin.mkdir()
+    cloud.mkdir()
+    _git(origin, "init", "--bare", "-b", "main")
+    _git(cloud, "init", "-b", "main")
+    _git(cloud, "remote", "add", "origin", str(origin))
+    paper = Paper("A recommendation eligible for permanent deletion", arxiv_id="2501.12345", doi="10.123/alias")
+    alias = Paper(paper.title, doi=paper.doi)
+    with closing(Store(cloud / "data/state.sqlite")) as store:
+        store.mark_pushed([paper, alias])
+        store.add_feedback(alias.key, 1, "topic", alias.title, alias.s2_ref)
+    _git(cloud, "add", "data")
+    _git(cloud, "commit", "-m", "seed")
+    _git(cloud, "push", "-u", "origin", "main")
+    _git(tmp_path, "clone", str(origin), str(local))
+
+    with closing(Store(local / "data/state.sqlite")) as store:
+        old, = [row for row in store.recent_pushed() if row["key"] == paper.key]
+        assert set(store.delete_paper(paper.key, old["pushed_at"])) == {paper.key, alias.key}
+        assert not store.seen_keys() and not store.seen_titles()
+    GitState(local).push("delete", paths=["data/paper_deletions.json"])
+    assert _git(origin, "show", "main:data/pushed.jsonl") == ""
+    assert _git(origin, "show", "main:data/feedback.jsonl") == ""
+    assert paper.title not in _git(origin, "show", "main:data/paper_deletions.json")
+
+    with closing(Store(cloud / "data/state.sqlite")) as store:
+        # This checkout has not imported the deletion. Editing an old row changes only its state timestamp.
+        stale, = store.update_paper_state([paper.key], inbox_state="archived")
+        store.add_feedback(paper.key, -1, "topic", paper.title, paper.s2_ref, pushed_at=old["pushed_at"])
+    GitState(cloud).push("stale update", paths=["data/pushed.jsonl", "data/feedback.jsonl"])
+    assert _git(origin, "show", "main:data/pushed.jsonl") == ""
+    assert _git(origin, "show", "main:data/feedback.jsonl") == ""
+
+    with closing(Store(cloud / "data/state.sqlite")) as store:
+        store.mark_pushed([paper])
+        store.merge("pushed.jsonl", [stale])
+    GitState(cloud).push("new delivery", paths=["data/pushed.jsonl"])
+    GitState(local).pull()
+    with closing(Store(local / "data/state.sqlite")) as store:
+        new, = store.recent_pushed()
+        assert new["pushed_at"] > old["pushed_at"] and new["inbox_state"] == "active"
+        assert store.seen_keys() == {paper.key, alias.key}
+        assert store.feedback_rows() == []
+        with pytest.raises(ValueError, match="重新推荐"):
+            store.delete_paper(paper.key, old["pushed_at"])
+
+
 def _pdf(path, title):
     with pymupdf.open() as document:
         page = document.new_page()

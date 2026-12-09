@@ -18,7 +18,7 @@ from paper_radar.models import Paper, norm_title
 from paper_radar.pdf import resolve_pdfs
 from paper_radar.sources.citations import _arxiv_meta, _openalex, paper_entry
 from paper_radar.sources.openalex import _to_paper
-from paper_radar.state import atomic_write, file_lock, format_state, read_state
+from paper_radar.state import atomic_write, file_lock, format_state, is_deleted_paper, read_state
 from paper_radar.store import now
 
 from .download_providers import enabled_providers, provider_attempt, provider_statuses
@@ -305,19 +305,43 @@ class Fetcher:
         safe = re.sub(r'[^\w. -]+', '_', result["title"]).strip(". ")[:55] or "paper"
         suffix = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
         path = self.output / f"{safe}-{suffix}.pdf"
-        os.replace(temporary, path)
         result.update(proof, status=status, source=source, path=str(path))
-        self.record(result)
+        self.record(result, temporary=temporary)
         return result
 
-    def record(self, result):
+    def record(self, result, *, temporary=None):
         with file_lock(self.lock):
+            if self._is_deleted_download(result, self.store.paper_deletions()):
+                raise ValueError("这篇论文已删除，请重新提交下载任务")
+            if temporary is not None:
+                os.replace(temporary, result["path"])
             if result.get("path"):
                 index = self.indexed()
                 index[result["key"]] = result
                 atomic_write(self.index, format_state(self.index.name, index))
             old = read_state(self.log_path).get("results", [])
             atomic_write(self.log_path, format_state(self.log_path.name, {"results": [*old[-999:], result]}))
+
+    @staticmethod
+    def _is_deleted_download(result, deletions):
+        paper = {**(result.get("paper") or {}), "key": result["key"]}
+        return is_deleted_paper(paper, result.get("downloaded_at", ""), deletions)
+
+    def prune_deleted_papers(self, deletions):
+        with file_lock(self.lock):
+            index = self.indexed()
+            kept = {key: row for key, row in index.items() if not self._is_deleted_download(row, deletions)}
+            if kept != index:
+                kept_paths = {self._pdf_path(row.get("path")) for row in kept.values()}
+                for key in index.keys() - kept.keys():
+                    path = self._pdf_path(index[key].get("path"))
+                    if path is not None and path not in kept_paths:
+                        path.unlink(missing_ok=True)
+                atomic_write(self.index, format_state(self.index.name, kept))
+            old = read_state(self.log_path).get("results", [])
+            results = [row for row in old if not self._is_deleted_download(row, deletions)]
+            if results != old:
+                atomic_write(self.log_path, format_state(self.log_path.name, {"results": results}))
 
     def list_downloaded(self) -> list[dict]:
         """Downloaded records whose PDF still exists inside the download dir."""

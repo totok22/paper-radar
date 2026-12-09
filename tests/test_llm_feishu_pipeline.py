@@ -32,6 +32,16 @@ def test_llm_json_and_heuristic_chinese():
     assert review["topic"] == "plan"
     assert review["relevance"] == 9
     assert normalize_review({"topic": "nope", "relevance": 3, "tldr": "无关。"}, {"plan"})["topic"] == ""
+    summary = (
+        "研究比较了不同道路条件下的视觉定位误差，并用统一数据划分验证了模型在陌生场景中的表现。"
+        "方法将图像特征与地图约束结合，并分别评估光照、遮挡和视角变化。"
+        "实验展示了各项条件下的误差分布与运行时间，给出了跨场景比较所需的量化证据。"
+        "作者还按道路类型和相机视角汇报结果，分析了地图缺失时定位精度下降的情况。"
+        "评估数据来自白天采集的道路场景，夜间定位与传感器故障场景仍需验证。"
+        "论文附录给出了数据划分和误差统计口径。"
+    )
+    assert 180 < len(summary) <= 240
+    assert normalize_review({"tldr": summary}, set())["tldr"] == summary
     paper = Paper(title="A diffusion model for traffic scenarios", abstract="We roll out agents. " * 5,
                   arxiv_id="2401.00008")
     paper.best_topic = "scen"
@@ -41,6 +51,36 @@ def test_llm_json_and_heuristic_chinese():
     assert paper.llm["heuristic"] is True
     assert "扩散场景" in paper.llm["tldr"]
     assert "CoRL" in paper.llm["reason"]
+
+
+def test_review_writing_options_reach_single_and_batch_prompts(monkeypatch):
+    from paper_radar.rank.llm import LLMReviewer
+
+    reviewer = LLMReviewer({
+        "summary_length": "detailed",
+        "summary_focus": "优先交代实验基线",
+        "evaluation_focus": "关注真实场景验证",
+    }, {})
+    summary = "源材料中的可核验信息。" * 28
+    assert 280 < len(summary) <= 360
+    calls = []
+
+    def chat(prompt, max_tokens):
+        calls.append((prompt, max_tokens))
+        result = {"tldr": summary}
+        if '"reviews": [' in prompt:
+            return json.dumps({"reviews": [{**result, "i": i} for i in (1, 2)]})
+        return json.dumps(result)
+
+    monkeypatch.setattr(reviewer, "_chat", chat)
+    paper = Paper(title="Paper about transducers", abstract="The reported experiments use a reference sensor.")
+    assert reviewer._one(paper)["tldr"] == summary
+    assert len(reviewer._call_batch([paper, paper])) == 2
+    assert [budget for _, budget in calls] == [900, 2200]
+    for prompt, _ in calls:
+        assert "4–6 句、240–360 字" in prompt
+        assert "优先交代实验基线" in prompt and "关注真实场景验证" in prompt
+        assert '"relevance"' in prompt and '"rigor"' in prompt
 
 
 def test_feishu_card_has_pdf_button_and_splits():
@@ -59,6 +99,7 @@ def test_feishu_card_has_pdf_button_and_splits():
     blob = json.dumps(cards, ensure_ascii=False)
     assert "https://arxiv.org/pdf/2401.00010" in blob
     assert "https://github.com/lab/mpc" in blob
+    assert ("中文摘要 " * 30)[:79].rstrip() + "…" in blob
     actions = [e for c in cards for e in c["card"]["elements"] if e.get("tag") == "action"]
     urls = [a["url"] for block in actions for a in block["actions"]]
     assert "https://arxiv.org/pdf/2401.00010" in urls

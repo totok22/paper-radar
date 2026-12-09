@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from .config_schema import SCHEDULE_DEFAULTS, aliased_value
+from .config_schema import DEFAULT_SUMMARY_LENGTH, SCHEDULE_DEFAULTS, SUMMARY_LENGTHS, WRITING_FOCUS_LIMIT, aliased_value
 
 _ISSN = re.compile(r"^\d{4}-?\d{3}[\dXx]$")
 
@@ -33,6 +33,17 @@ def validate_config(cfg: dict) -> list[str]:
     dup = {x for x in ids if ids.count(x) > 1}
     if dup:
         raise ConfigError(f"子方向 id 重复: {', '.join(sorted(dup))}")
+
+    llm = cfg.get("llm", {})
+    if not isinstance(llm, dict):
+        raise ConfigError("llm 必须为映射")
+    summary_length = llm.get("summary_length", DEFAULT_SUMMARY_LENGTH)
+    if not isinstance(summary_length, str) or summary_length not in SUMMARY_LENGTHS:
+        raise ConfigError("摘要长度须为简洁、标准或详细")
+    for key, label in (("summary_focus", "摘要关注点"), ("evaluation_focus", "评价偏好")):
+        focus = llm.get(key, "")
+        if not isinstance(focus, str) or len(focus) > WRITING_FOCUS_LIMIT:
+            raise ConfigError(f"{label}须为不超过 {WRITING_FOCUS_LIMIT} 字的文本")
 
     rk = cfg.get("ranking") or {}
     try:
@@ -108,6 +119,12 @@ def validate_domain_schedule(cfg: dict) -> None:
     if cron is not None and (not isinstance(cron, str) or len(cron.split()) != 5 or
                              not re.fullmatch(r"[0-9A-Za-z*/ ,\-]+", cron) or not croniter.is_valid(cron)):
         raise ConfigError("schedule.cron 必须为有效的五段 UTC cron 表达式")
+    if "lookback_mode" in schedule and schedule["lookback_mode"] not in ("adaptive", "custom", "fixed"):
+        raise ConfigError("检索范围模式必须为自动补查、自定义规则或固定范围")
+    if "first_lookback_days" in schedule:
+        first = schedule["first_lookback_days"]
+        if type(first) is not int or not 1 <= first <= 365:
+            raise ConfigError("首次检索范围必须为 1 到 365 天")
     try:
         lo = int(schedule.get("min_lookback_days", SCHEDULE_DEFAULTS["min_lookback_days"]))
         hi = int(schedule.get("max_lookback_days", SCHEDULE_DEFAULTS["max_lookback_days"]))

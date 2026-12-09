@@ -61,6 +61,10 @@ def write_report(grouped: dict, topics, date_str: str, stats: dict, outdir: str 
     md = [f"# 📡 Paper Radar 日报 {date_str}", "",
           f"> 来源召回：{stats.get('per_source')}　→ 去重后 {stats.get('candidates')}　→ 嵌入预筛 {stats.get('prefiltered')}"
           f"　→ 推送 {stats.get('selected')}　|　嵌入: {stats.get('embedder')}　评分: {stats.get('scorer')}", ""]
+    if stats.get("lookback_from") and stats.get("lookback_through"):
+        md += [f"基础检索范围：{stats['lookback_from']} 至 {stats['lookback_through']}。", ""]
+        if stats.get("lookback_omitted_days"):
+            md += [f"还有 {stats['lookback_omitted_days']} 天超出自动补查范围，可手动扩大范围补查。", ""]
     i = 1
     for direction, papers in grouped.items():
         if not papers:

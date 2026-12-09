@@ -189,10 +189,7 @@ function renderConfigValidationBanner(ctx) {
       el('button', { type: 'button', class: 'btn btn-ghost btn-xs', onclick: () => { state.configValidation = null; actions.rerender(); } }, '关闭'),
     );
   }
-  return el('div', { class: 'banner banner-ok' },
-    el('span', null, '校验通过：未发现格式或逻辑问题。'),
-    el('button', { type: 'button', class: 'btn btn-ghost btn-xs', onclick: () => { state.configValidation = null; actions.rerender(); } }, '关闭'),
-  );
+  return null;
 }
 
 function renderConfigSaveActions(ctx, saveLabel = '保存配置') {
@@ -213,7 +210,7 @@ function renderConfigSaveActions(ctx, saveLabel = '保存配置') {
     }, '撤销更改') : null,
     el('button', {
       type: 'button',
-      class: 'btn btn-secondary btn-sm',
+      class: 'btn btn-ghost btn-sm',
       disabled: state.configBusy,
       onclick: () => handleValidateConfig(ctx),
     }, '校验配置'),
@@ -233,7 +230,8 @@ async function handleValidateConfig(ctx) {
   try {
     const res = await api.validateConfig(state.configDraft, state.configRevision);
     state.configValidation = res;
-    actions.toast('配置校验完成', 'ok');
+    if (res.warnings?.length) actions.toast('配置校验通过，有提示', 'warn');
+    else actions.toast('配置校验通过');
   } catch (err) {
     state.configValidation = { errors: [err.message] };
     actions.toast(`配置校验失败：${err.message}`, 'err');
@@ -1242,6 +1240,52 @@ function setOptionalInt(obj, key, rawVal, minVal = 1) {
   }
 }
 
+function renderReviewWritingSettings(draft, markDirty) {
+  const writing = draft.llm || {};
+  const set = (key, value) => {
+    (draft.llm ??= {})[key] = value;
+    markDirty();
+  };
+  const focusField = (key, label, example) => el('div', { class: 'field' },
+    el('label', { class: 'field-label', for: `review-writing-${key}` }, label),
+    el('textarea', {
+      id: `review-writing-${key}`,
+      class: 'textarea',
+      rows: '2',
+      maxlength: '240',
+      placeholder: example,
+      value: writing[key] || '',
+      oninput: (e) => set(key, e.target.value),
+    }),
+  );
+
+  return el('section', { class: 'panel' },
+    el('div', { class: 'panel-head' },
+      el('div', null,
+        el('h2', { class: 'panel-title' }, '摘要与评价'),
+        el('p', { class: 'panel-desc' }, '用于本工作空间后续的大模型精审。关注点和偏好可留空。'),
+      ),
+    ),
+    el('div', { class: 'grid-3' },
+      el('div', { class: 'field' },
+        el('label', { class: 'field-label', for: 'review-writing-length' }, '摘要长度'),
+        el('select', {
+          id: 'review-writing-length',
+          class: 'select',
+          value: writing.summary_length || 'standard',
+          onchange: (e) => set('summary_length', e.target.value),
+        },
+          el('option', { value: 'brief' }, '简洁 · 90～150 字'),
+          el('option', { value: 'standard' }, '标准 · 160～240 字'),
+          el('option', { value: 'detailed' }, '详细 · 240～360 字'),
+        ),
+      ),
+      focusField('summary_focus', '摘要关注点', '例如优先交代数据集、对比基线和量化结果'),
+      focusField('evaluation_focus', '评价偏好', '例如关注真实场景验证和方法的适用范围'),
+    ),
+  );
+}
+
 function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
   const { state, actions } = ctx;
   const arxiv = draft.sources.arxiv;
@@ -1257,6 +1301,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
   const missingPresets = PRESET_JOURNALS.filter((p) => !Object.prototype.hasOwnProperty.call(issns, p.name));
 
   return el('div', null,
+    renderReviewWritingSettings(draft, markDirty),
     // 1. General search sources grid
     el('div', { class: 'grid-2', style: { marginBottom: '16px' } },
       // arXiv
@@ -1836,16 +1881,138 @@ function formatCronBeijing(expr) {
   return `${label} ${parsed.time}`;
 }
 
+function scheduleLookbackMode(schedule) {
+  return schedule.lookback_mode || (schedule.auto_lookback ? 'custom' : 'fixed');
+}
+
+function formatLookbackDuration(days) {
+  return days % 7 === 0 && days > 0 ? `${days / 7} 周` : `${days} 天`;
+}
+
 function formatSchedulePolicySummary(draft) {
   const sch = draft.schedule || {};
   const freqText = formatCronBeijing(sch.cron);
-  if (sch.auto_lookback !== false) {
-    const overlap = Number(sch.overlap_days ?? 1);
-    const minD = Number(sch.min_lookback_days ?? 3);
-    const maxD = Number(sch.max_lookback_days ?? 14);
-    return `${freqText} · 自动补齐 + 重叠 ${overlap} 天（范围 ${minD}–${maxD} 天）`;
+  const mode = scheduleLookbackMode(sch);
+  if (mode === 'adaptive') {
+    return `${freqText} · 首次查近 ${formatLookbackDuration(sch.first_lookback_days ?? 14)}，之后自动补查`;
   }
-  return `${freqText} · 固定回溯 ${Number(draft.lookback_days ?? 3)} 天`;
+  if (mode === 'custom') return `${freqText} · 按自定义规则补查`;
+  return `${freqText} · 每次查近 ${formatLookbackDuration(draft.lookback_days ?? 3)}`;
+}
+
+function renderFirstLookback(schedule, fallbackDays, markDirty) {
+  const days = schedule.first_lookback_days ?? fallbackDays;
+  const presets = [3, 7, 14, 28];
+  const preset = presets.includes(days) ? String(days) : 'custom';
+  const unit = days % 7 === 0 && days > 0 ? 7 : 1;
+  const updateCustom = () => {
+    const count = Number(amount.value);
+    amount.max = String(Math.floor(365 / Number(units.value)));
+    schedule.first_lookback_days = Number.isInteger(count) ? count * Number(units.value) : 0;
+    markDirty();
+  };
+  const amount = el('input', {
+    id: 'ops-first-amount', type: 'number', min: '1', max: Math.floor(365 / unit), step: '1',
+    class: 'input input-sm num', value: days / unit, oninput: updateCustom,
+  });
+  const units = el('select', {
+    class: 'select select-sm', 'aria-label': '首次检索时间单位', value: unit, onchange: updateCustom,
+  }, el('option', { value: '1' }, '天'), el('option', { value: '7' }, '周'));
+  const custom = el('div', { class: 'field', hidden: preset !== 'custom' },
+    el('label', { class: 'field-label', for: 'ops-first-amount' }, '自定义首次检索范围'),
+    el('div', { class: 'ops-cron-fields' }, amount, units),
+  );
+  return el('div', { class: 'field' },
+    el('label', { class: 'field-label', for: 'ops-first-range' }, '首次检索范围'),
+    el('select', {
+      id: 'ops-first-range', class: 'select', value: preset,
+      onchange: (e) => {
+        custom.hidden = e.target.value !== 'custom';
+        if (custom.hidden) {
+          schedule.first_lookback_days = Number(e.target.value);
+          markDirty();
+        } else {
+          const previous = schedule.first_lookback_days ?? fallbackDays;
+          units.value = previous % 7 === 0 && previous > 0 ? '7' : '1';
+          amount.value = previous / Number(units.value);
+          amount.max = String(Math.floor(365 / Number(units.value)));
+          amount.focus();
+        }
+      },
+    },
+      presets.map((n) => el('option', { value: String(n) }, `最近 ${formatLookbackDuration(n)}${n === 14 ? '（推荐）' : ''}`)),
+      el('option', { value: 'custom' }, '自定义范围'),
+    ),
+    custom,
+  );
+}
+
+function renderLookbackSettings(draft, markDirty) {
+  const sch = draft.schedule;
+  const mode = scheduleLookbackMode(sch);
+  const first = el('div', null, renderFirstLookback(sch, mode === 'adaptive' ? 14 : draft.lookback_days ?? 3, markDirty));
+  const description = el('p', { class: 'ops-hint', id: 'ops-lookback-description' });
+  const customFields = el('div', { class: 'ops-lookback-fields' },
+    [
+      ['overlap_days', '额外补查天数', 1, 0],
+      ['min_lookback_days', '最少查几天', 3, 1],
+      ['max_lookback_days', '最多查几天', 14, 1],
+    ].map(([key, label, fallback, min]) => el('div', { class: 'field' },
+      el('label', { class: 'field-label', for: `ops-${key}` }, label),
+      el('input', {
+        id: `ops-${key}`, type: 'number', min, step: '1', class: 'input input-sm num',
+        value: sch[key] ?? fallback,
+        oninput: (e) => { sch[key] = Number(e.target.value); markDirty(); },
+      }),
+    )),
+  );
+  const custom = el('div', null, customFields);
+  const fixed = el('div', { class: 'field' },
+    el('label', { class: 'field-label', for: 'ops-fixed-days' }, '每次查最近几天'),
+    el('input', {
+      id: 'ops-fixed-days', type: 'number', min: '1', step: '1', class: 'input input-sm num',
+      value: draft.lookback_days ?? 3,
+      oninput: (e) => { draft.lookback_days = Number(e.target.value); markDirty(); },
+    }),
+  );
+  const showMode = (next) => {
+    first.hidden = next === 'fixed';
+    custom.hidden = next !== 'custom';
+    fixed.hidden = next !== 'fixed';
+    description.textContent = {
+      adaptive: '从上次成功检索接着查，再往前多查 2 天，每次至少查 3 天。漏跑通常可自动补查最近 30 天，较长的推送周期会自动扩大上限。',
+      custom: '从上次成功检索接着查，按下面的额外天数和上下限补查。',
+      fixed: '每次都查同样多的天数，包括首次检索。',
+    }[next];
+  };
+  showMode(mode);
+  return el('div', { class: 'field' },
+    first,
+    el('details', { class: 'ops-advanced' },
+      el('summary', null, '后续检索规则'),
+      el('div', { class: 'field' },
+        el('label', { class: 'field-label', for: 'ops-lookback-mode' }, '检索范围'),
+        el('select', {
+          id: 'ops-lookback-mode', class: 'select', value: mode, 'aria-describedby': 'ops-lookback-description',
+          onchange: (e) => {
+            const next = e.target.value;
+            sch.lookback_mode = next;
+            sch.auto_lookback = next !== 'fixed';
+            first.replaceChildren(renderFirstLookback(sch, next === 'adaptive' ? 14 : draft.lookback_days ?? 3, markDirty));
+            showMode(next);
+            markDirty();
+          },
+        },
+          el('option', { value: 'adaptive' }, '自动补查（推荐）'),
+          el('option', { value: 'custom' }, '自定义补查规则'),
+          el('option', { value: 'fixed' }, '固定范围'),
+        ),
+      ),
+      description,
+      custom,
+      fixed,
+    ),
+  );
 }
 
 // =========================================================================
@@ -1869,7 +2036,6 @@ function renderSubscriptionPlan(ctx) {
   const draft = ensureConfigSlices(state.configDraft);
   const sch = draft.schedule;
   const parsed = parseUtcCronToBeijing(sch.cron);
-  const autoLookback = sch.auto_lookback !== false;
   const summaryEl = el('p', { class: 'panel-desc' }, formatSchedulePolicySummary(draft));
   const markDirty = () => {
     state.configDirty = true;
@@ -1956,66 +2122,7 @@ function renderSubscriptionPlan(ctx) {
         ),
       ),
 
-      el('div', { class: 'field' },
-        el('span', { class: 'field-label' }, '回溯窗口策略'),
-        el('label', { class: 'ops-check' },
-          el('input', {
-            type: 'checkbox',
-            checked: autoLookback,
-            onchange: (e) => { sch.auto_lookback = e.target.checked; markDirty(); actions.rerender(); },
-          }),
-          '自动补齐上次成功运行至今',
-        ),
-        autoLookback
-          ? el('div', { class: 'ops-lookback-fields' },
-              el('div', { class: 'field', style: { marginBottom: '0' } },
-                el('label', { class: 'field-label', for: 'ops-overlap-days' }, '重叠天数'),
-                el('input', {
-                  id: 'ops-overlap-days',
-                  type: 'number',
-                  min: '0',
-                  max: '14',
-                  class: 'input input-sm num',
-                  value: String(sch.overlap_days ?? 1),
-                  oninput: (e) => { sch.overlap_days = Number(e.target.value || 0); markDirty(); },
-                }),
-              ),
-              el('div', { class: 'field', style: { marginBottom: '0' } },
-                el('label', { class: 'field-label', for: 'ops-min-days' }, '最小天数'),
-                el('input', {
-                  id: 'ops-min-days',
-                  type: 'number',
-                  min: '1',
-                  class: 'input input-sm num',
-                  value: String(sch.min_lookback_days ?? 3),
-                  oninput: (e) => { sch.min_lookback_days = Number(e.target.value || 3); markDirty(); },
-                }),
-              ),
-              el('div', { class: 'field', style: { marginBottom: '0' } },
-                el('label', { class: 'field-label', for: 'ops-max-days' }, '最大天数'),
-                el('input', {
-                  id: 'ops-max-days',
-                  type: 'number',
-                  min: '1',
-                  class: 'input input-sm num',
-                  value: String(sch.max_lookback_days ?? 14),
-                  oninput: (e) => { sch.max_lookback_days = Number(e.target.value || 14); markDirty(); },
-                }),
-              ),
-            )
-          : el('div', { class: 'field', style: { marginTop: '6px', marginBottom: '0' } },
-              el('label', { class: 'field-label', for: 'ops-fixed-days' }, '固定回溯天数'),
-              el('input', {
-                id: 'ops-fixed-days',
-                type: 'number',
-                min: '1',
-                class: 'input input-sm num',
-                style: { maxWidth: '160px' },
-                value: String(draft.lookback_days ?? 3),
-                oninput: (e) => { draft.lookback_days = Number(e.target.value || 3); markDirty(); },
-              }),
-            ),
-      ),
+      renderLookbackSettings(draft, markDirty),
     ),
 
     el('div', { class: 'ops-plan-options' },
@@ -2063,6 +2170,32 @@ function renderSubscriptionPlan(ctx) {
   );
 }
 
+function renderRunLookback(state, key, id) {
+  const days = state[key] || '';
+  const options = [['', '按订阅计划'], ['7', '最近 1 周'], ['14', '最近 2 周'], ['28', '最近 4 周']];
+  const selection = options.some(([value]) => value === days) ? days : 'custom';
+  const input = el('input', {
+    id: `${id}-custom`, type: 'number', min: '1', max: '365', step: '1',
+    class: 'input input-sm num', 'aria-label': '自定义检索天数', placeholder: '输入天数',
+    value: selection === 'custom' ? days : '', hidden: selection !== 'custom',
+    required: true,
+    oninput: (e) => { state[key] = e.target.value; },
+  });
+  const select = el('select', {
+    id, class: 'select select-sm', value: selection,
+    onchange: (e) => {
+      input.hidden = e.target.value !== 'custom';
+      state[key] = input.hidden ? e.target.value : input.value;
+      if (!input.hidden) input.focus();
+    },
+  }, options.map(([value, label]) => el('option', { value }, label)),
+  el('option', { value: 'custom' }, '自定义天数'));
+  return el('div', { class: 'field ops-run-range' },
+    el('label', { class: 'field-label', for: id }, '本次检索范围'),
+    select, input,
+  );
+}
+
 function renderCloudSchedule(ctx) {
   const { state, actions } = ctx;
   const ci = state.githubCI;
@@ -2086,6 +2219,7 @@ function renderCloudSchedule(ctx) {
     actions.rerender();
     try {
       const job = await api.postGitHubCI(payload);
+      if (payload.action === 'dispatch') state.opsCloudDays = '';
       actions.trackJobs([job]);
       if (!isJobActive(job)) actions.loadGitHub();
     } catch (err) {
@@ -2128,11 +2262,21 @@ function renderCloudSchedule(ctx) {
           type: 'button',
           class: 'btn btn-secondary btn-sm',
           disabled: !usable || !enabled || !ci.can_dispatch,
-          onclick: () => window.confirm('立即触发 GitHub Actions 运行？') && runCloud({ action: 'dispatch' }),
+          onclick: () => {
+            const field = document.getElementById('ops-cloud-days-custom');
+            if (field && !field.hidden && !field.reportValidity()) return;
+            const days = ci.can_dispatch_days && state.opsCloudDays ? Number(state.opsCloudDays) : undefined;
+            const range = days ? `查最近 ${formatLookbackDuration(days)}` : '按已同步的订阅计划检索';
+            if (window.confirm(`立即触发云端运行，${range}？`)) runCloud({ action: 'dispatch', days });
+          },
         }, '立即触发云端运行'),
         url ? el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', class: 'btn btn-ghost btn-sm' }, '查看 GitHub Actions') : null,
       ) : null,
     ),
+    ci?.can_dispatch_days ? el('details', { class: 'ops-advanced', open: Boolean(state.opsCloudDays) },
+      el('summary', null, '调整本次云端检索范围'),
+      renderRunLookback(state, 'opsCloudDays', 'ops-cloud-days'),
+    ) : null,
     ghNotAuthed
       ? el('p', { class: 'ops-cloud-hint ops-hint' }, '如需管理云端定时，请在「系统设置 → GitHub 连接」绑定账号。')
       : error
@@ -2168,19 +2312,7 @@ function renderLocalRunCard(ctx) {
     el('div', { class: 'ops-local-grid' },
       el('div', { class: 'ops-manual' },
         el('div', { class: 'ops-manual-fields' },
-          el('div', { class: 'field' },
-            el('label', { class: 'field-label', for: 'ops-run-days' }, '抓取最近几天（选填）'),
-            el('input', {
-              id: 'ops-run-days',
-              type: 'number',
-              min: '1',
-              max: '365',
-              class: 'input input-sm num',
-              placeholder: '留空按计划回溯',
-              value: state.opsRunDays || '',
-              oninput: (e) => { state.opsRunDays = e.target.value; },
-            }),
-          ),
+          renderRunLookback(state, 'opsRunDays', 'ops-run-days'),
           el('div', { class: 'field' },
             el('label', { class: 'field-label', for: 'ops-notify-mode' }, '投递方式'),
             el('select', {
@@ -2352,6 +2484,7 @@ export function renderOpsView(root, ctx) {
                 el('tr', null,
                   el('th', null, '运行时间'),
                   el('th', null, '模式'),
+                  el('th', null, '基础检索范围'),
                   el('th', null, '候选'),
                   el('th', null, '预筛'),
                   el('th', null, '入选'),
@@ -2366,6 +2499,26 @@ export function renderOpsView(root, ctx) {
                   return el('tr', null,
                     el('td', { class: 'num', style: { whiteSpace: 'nowrap' } }, formatTime(r.at)),
                     el('td', null, el('span', { class: 'badge' }, r.mode || '—')),
+                    el('td', null,
+                      st.lookback_from && st.lookback_through
+                        ? el('div', { class: 'num' }, `${st.lookback_from} 至 ${st.lookback_through}`)
+                        : st.lookback_days != null ? `最近 ${st.lookback_days} 天` : '—',
+                      st.lookback_omitted_days > 0 ? el('div', null,
+                        el('span', { class: 'meta-muted' }, `还有 ${st.lookback_omitted_days} 天超出自动补查范围`),
+                        el('button', {
+                          type: 'button', class: 'btn btn-ghost btn-xs',
+                          onclick: () => {
+                            const since = Date.parse(`${st.lookback_from}T00:00:00Z`);
+                            const today = new Date();
+                            const utcToday = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+                            const elapsed = Number.isFinite(since) ? Math.max(0, (utcToday - since) / 86400000) : st.lookback_days;
+                            state.opsRunDays = String(Math.min(365, elapsed + st.lookback_omitted_days));
+                            actions.rerender();
+                            document.getElementById('ops-run-days')?.focus();
+                          },
+                        }, '设置本地补查'),
+                      ) : null,
+                    ),
                     el('td', { class: 'num' }, String(st.candidates ?? '—')),
                     el('td', { class: 'num' }, String(st.prefiltered ?? '—')),
                     el('td', { class: 'num', style: { fontWeight: '600' } }, String(st.selected ?? '—')),
@@ -2426,8 +2579,11 @@ export function renderOpsView(root, ctx) {
 
 async function handleTriggerRun(dryRun, notifyMode, ctx) {
   const { state, actions } = ctx;
+  const field = document.getElementById('ops-run-days-custom');
+  if (field && !field.hidden && !field.reportValidity()) return;
   try {
     const job = await api.postRun(dryRun, state.opsRunDays, notifyMode);
+    if (!dryRun) state.opsRunDays = '';
     actions.trackJobs([job]);
     actions.toast(dryRun ? '已启动本地试运行' : '已启动本地运行', 'ok');
   } catch (err) {

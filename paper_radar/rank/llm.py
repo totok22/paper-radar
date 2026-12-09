@@ -13,6 +13,7 @@ import math
 import re
 from concurrent.futures import ThreadPoolExecutor
 
+from ..config_schema import DEFAULT_SUMMARY_LENGTH, SUMMARY_LENGTHS, WRITING_FOCUS_LIMIT
 from ..domain import domain_options
 from ..http import request
 from ..util import openai_url
@@ -20,11 +21,13 @@ from ..util import openai_url
 log = logging.getLogger("paper_radar")
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.I)
+_ABSTRACT_INPUT_CHARS = 2400
 
 SINGLE = """你负责按以下范围筛选研究文献。
 {scope}
 兴趣子方向：
 {topics}
+{writing_preferences}
 
 论文：
 标题：{title}
@@ -38,14 +41,15 @@ SINGLE = """你负责按以下范围筛选研究文献。
   "novelty": <1-10 整数>,
   "rigor": <1-10 整数，实验与验证的严谨度>,
   "beginner": <1-10 整数，对入门者的可读性>,
-  "tldr": "<一句中文 TL;DR，不超过 60 字>",
-  "reason": "<一句中文，为什么推荐或不推荐，不超过 80 字>"}}
+  "tldr": "<中文摘要，通常 {summary_length}。写清研究问题、核心方法、验证设置和主要结果。原摘要有对照、量化结果或适用限制时保留，材料较少时简写>",
+  "reason": "<中文评价，通常 1–2 句、60–120 字。说明与当前子方向匹配或偏离的具体原因，并指出值得精读的证据或来源提到的限制。材料较少时简写>"}}
 注意核对论文实际研究对象与输入输出接口：若仅关键词重合但实际研究对象、控制目标或载体与范围不符（如仅预测周边他车轨迹而非自车底盘动力学控制，或非目标载体），relevance 给 1-3。与所有子方向无关时，relevance 给 1-3。"""
 
 BATCH = """你负责按以下范围筛选研究文献。
 {scope}
 兴趣子方向：
 {topics}
+{writing_preferences}
 
 待评论文（JSON）：
 {items}
@@ -54,8 +58,8 @@ BATCH = """你负责按以下范围筛选研究文献。
 {{"reviews": [
   {{"i": <序号>, "topic": "<子方向 id>", "relevance": <1-10>, "novelty": <1-10>,
     "rigor": <1-10>, "beginner": <1-10>,
-    "tldr": "<一句中文 TL;DR，不超过 60 字>",
-    "reason": "<一句中文推荐理由，不超过 80 字>"}}
+    "tldr": "<中文摘要，通常 {summary_length}。写清研究问题、核心方法、验证设置和主要结果。原摘要有对照、量化结果或适用限制时保留，材料较少时简写>",
+    "reason": "<中文评价，通常 1–2 句、60–120 字。说明与当前子方向匹配或偏离的具体原因，并指出值得精读的证据或来源提到的限制。材料较少时简写>"}}
 ]}}
 reviews 必须覆盖每一篇。注意核对论文实际研究对象与输入输出接口，仅关键词重合但对象/目标不符或与所有子方向无关时，relevance 给 1-3。"""
 
@@ -77,7 +81,7 @@ def extract_json(txt: str):
     raise ValueError("no json")
 
 
-def normalize_review(d: dict, valid_topics: set[str]) -> dict | None:
+def normalize_review(d: dict, valid_topics: set[str], *, summary_limit: int = 280) -> dict | None:
     if not isinstance(d, dict):
         return None
     try:
@@ -87,8 +91,8 @@ def normalize_review(d: dict, valid_topics: set[str]) -> dict | None:
         out = {
             "topic": str(d.get("topic") or ""),
             **scores,
-            "tldr": str(d.get("tldr") or "").strip()[:80],
-            "reason": str(d.get("reason") or "").strip()[:120],
+            "tldr": str(d.get("tldr") or "").strip()[:summary_limit],
+            "reason": str(d.get("reason") or "").strip()[:150],
         }
     except (TypeError, ValueError):
         return None
@@ -141,6 +145,24 @@ class LLMReviewer:
         self.topic_txt = "\n".join(
             f"- {t.id}（{t.direction}/{t.name}）：{t.description[:180]}" for t in topics.values()
         )
+        preset = self.cfg.get("summary_length")
+        if not isinstance(preset, str) or preset not in SUMMARY_LENGTHS:
+            preset = DEFAULT_SUMMARY_LENGTH
+        sentences, min_chars, max_chars = SUMMARY_LENGTHS[preset]
+        preferences = {}
+        for field, label in (("summary_focus", "摘要关注点"), ("evaluation_focus", "评价偏好")):
+            value = self.cfg.get(field)
+            if isinstance(value, str) and value.strip():
+                preferences[label] = value.strip()[:WRITING_FOCUS_LIMIT]
+        self.writing_prompt = {
+            "summary_length": f"{sentences} 句、{min_chars}–{max_chars} 字",
+            "writing_preferences": (
+                "\n写作偏好只用于对应的中文摘要或评价。以论文来源为据，评分规则和输出结构沿用下述要求。\n"
+                + json.dumps(preferences, ensure_ascii=False) if preferences else ""
+            ),
+        }
+        self.summary_limit = max_chars + 40
+        self.single_max_tokens = 900 if preset == "detailed" else 700
 
     def review(self, papers) -> int:
         if not self.enabled or not papers:
@@ -178,19 +200,20 @@ class LLMReviewer:
             return got
         return [self._one(p) for p in papers]
 
-    def _paper_item(self, i: int, p, abstract_chars: int) -> dict:
+    def _paper_item(self, i: int, p) -> dict:
         return {
             "i": i,
             "title": p.title,
             "authors": ", ".join(p.authors[:6]),
             "comments": (p.comments or p.venue or "无")[:240],
-            "abstract": (p.abstract or "")[:abstract_chars],
+            "abstract": (p.abstract or "")[:_ABSTRACT_INPUT_CHARS],
         }
 
     def _call_batch(self, papers) -> list[dict | None] | None:
-        items = [self._paper_item(i + 1, p, 900) for i, p in enumerate(papers)]
-        msg = BATCH.format(scope=self.scope, topics=self.topic_txt, items=json.dumps(items, ensure_ascii=False))
-        txt = self._chat(msg, max_tokens=min(700 * len(papers), 3500))
+        items = [self._paper_item(i + 1, p) for i, p in enumerate(papers)]
+        msg = BATCH.format(scope=self.scope, topics=self.topic_txt, items=json.dumps(items, ensure_ascii=False),
+                           **self.writing_prompt)
+        txt = self._chat(msg, max_tokens=(self.single_max_tokens + 200) * min(len(papers), 5))
         if not txt:
             return None
         try:
@@ -208,7 +231,7 @@ class LLMReviewer:
                 idx = int(row.get("i"))
             except (TypeError, ValueError):
                 continue
-            norm = normalize_review(row, self.valid)
+            norm = normalize_review(row, self.valid, summary_limit=self.summary_limit)
             if norm:
                 by_i[idx] = norm
         return [by_i.get(i + 1) for i in range(len(papers))]
@@ -216,13 +239,14 @@ class LLMReviewer:
     def _one(self, p) -> dict | None:
         msg = SINGLE.format(
             scope=self.scope, topics=self.topic_txt, title=p.title, authors=", ".join(p.authors[:8]),
-            comments=(p.comments or p.venue or "无")[:300], abstract=(p.abstract or "")[:1800],
+            comments=(p.comments or p.venue or "无")[:300], abstract=(p.abstract or "")[:_ABSTRACT_INPUT_CHARS],
+            **self.writing_prompt,
         )
-        txt = self._chat(msg, max_tokens=500)
+        txt = self._chat(msg, max_tokens=self.single_max_tokens)
         if not txt:
             return None
         try:
-            return normalize_review(extract_json(txt), self.valid)
+            return normalize_review(extract_json(txt), self.valid, summary_limit=self.summary_limit)
         except ValueError:
             return None
 

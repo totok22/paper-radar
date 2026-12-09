@@ -19,7 +19,8 @@ def _feedback(cfg, args):
     rows = store.find_pushed(args.target)
     if len(rows) == 1 or (rows and args.target.startswith(("arxiv:", "doi:"))):
         r = rows[0]
-        store.add_feedback(r["key"], label, args.topic or r["topic"], r["title"], r["s2_ref"])
+        store.add_feedback(r["key"], label, args.topic or r["topic"], r["title"], r["s2_ref"],
+                           pushed_at=r["pushed_at"])
         print(f"{'👍' if label > 0 else '👎'} {r['title']}  (topic={args.topic or r['topic']})")
     elif len(rows) > 1:
         print("匹配到多篇，请用更精确的 key：")

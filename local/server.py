@@ -29,7 +29,7 @@ from paper_radar.git_state import GitError, GitState, proxy_setting
 from paper_radar.institution import access_buttons
 from paper_radar.interests.base import topic_profile_summary
 from paper_radar.sources.citations import refresh, watch_entries
-from paper_radar.state import atomic_write, file_lock, format_state, read_state
+from paper_radar.state import atomic_write, file_lock, format_state, is_deleted_paper, read_state
 from paper_radar.store import DEFAULT_STATE_DB, INBOX_STATES, Store, now
 from paper_radar.validate import ConfigError, validate_domain_schedule
 
@@ -105,6 +105,8 @@ class Console:
         self._gh_cache = {"at": 0.0, "data": None}
         self.jobs = jobs
         self.download_lock = self._download_locks.setdefault(cache, RLock())
+        with closing(Store(root / cfg.get("state_db", DEFAULT_STATE_DB))) as store:
+            self._prune_deleted_papers(store)
 
     def snapshot(self):
         # Keep requests and queued jobs on the workspace that accepted them.
@@ -175,6 +177,9 @@ class Console:
         action = body.get("action")
         if action not in ("pause", "resume", "dispatch", "schedule"):
             raise ConfigError("未知的云端操作")
+        days = body.get("days")
+        if action == "dispatch" and days is not None and (type(days) is not int or not 1 <= days <= 365):
+            raise ConfigError("本次检索范围必须为 1 到 365 天")
         if action == "schedule":
             cron = body.get("cron")
             if not isinstance(cron, str):
@@ -188,7 +193,7 @@ class Console:
             ci = workspace.github_ci()
             log(f"云端工作流 {ci.repo}/daily.yml")
             if action == "dispatch":
-                return ci.dispatch()
+                return ci.dispatch(days) if days is not None else ci.dispatch()
             if action in {"pause", "resume"}:
                 return ci.change_state(action == "resume")
             status = ci.status()
@@ -368,7 +373,7 @@ class Console:
                 if state == "active":
                     counts["active"] += 1
                     counts["unread"] += not read.get(row["key"])
-                elif state == "archived":
+                elif state in {"archived", "hidden"}:
                     counts["archived"] += 1
             counts["downloaded"] = len(self.fetcher(store).list_downloaded())
         try:
@@ -402,7 +407,11 @@ class Console:
             cfg = self.config()
             dirs = {topic["id"]: topic["direction"] for topic in cfg.get("topics") or []}
             result = []
-            for row in store.recent_pushed(None, inbox_state=inbox_state):
+            for row in store.recent_pushed(None):
+                raw_state = row.get("inbox_state", "active")
+                state = "archived" if raw_state == "hidden" and inbox_state != "hidden" else raw_state
+                if inbox_state != "all" and state != inbox_state:
+                    continue
                 key = row["key"]
                 rating = feedback.get(key, {})
                 payload = dict(row.get("payload") or {})
@@ -415,7 +424,7 @@ class Console:
                 item = {**row, "pushed_date": pushed_date, "direction": row.get("direction") or dirs.get(row["topic"], ""),
                         "payload": payload, "downloaded": bool(key in downloads and fetcher.path_for(key)),
                         "feedback": rating.get("label", 0), "read": bool(read.get(key)),
-                        "inbox_state": row.get("inbox_state", "active"),
+                        "inbox_state": state,
                         "dedup_cleared": bool(row.get("dedup_cleared")), "delivery": row.get("delivery", "feishu"),
                         "feedback_reason": rating.get("reason", ""), "feedback_scope": rating.get("scope", "shared"),
                         "version": versions.get(row.get("arxiv_id"))}
@@ -427,18 +436,53 @@ class Console:
                 if query.get("q") and query["q"][0].casefold() not in text.casefold():
                     continue
                 result.append(item)
-        return {"papers": result}
+        return {"papers": result, "workspace_id": self.workspaces.active_id()}
 
     def update_paper_state(self, body):
+        if "workspace_id" in body and body["workspace_id"] != self.workspaces.active_id():
+            raise ApiError(409, "工作空间已切换，请刷新论文列表")
         keys = _array(body.get("keys"), "论文 key", maximum=2000)
         state, cleared = body.get("inbox_state"), body.get("dedup_cleared")
+        expected = body.get("expected")
         if "inbox_state" in body and (not isinstance(state, str) or state not in INBOX_STATES):
             raise ConfigError("inbox_state 须为 active、archived 或 hidden")
         if "dedup_cleared" in body and not isinstance(cleared, bool):
             raise ConfigError("dedup_cleared 须为布尔值")
+        if expected is not None and (not isinstance(expected, dict) or expected.keys() != set(keys)
+                                     or any(not isinstance(stamp, str) for stamp in expected.values())):
+            raise ConfigError("论文状态版本与所选论文不匹配")
         with self.store() as store:
-            rows = store.update_paper_state(keys, inbox_state=state, dedup_cleared=cleared)
+            rows = store.update_paper_state(keys, inbox_state=state, dedup_cleared=cleared, expected=expected)
         return {"updated": len(rows), "papers": rows}
+
+    def _prune_deleted_papers(self, store):
+        deletions = store.paper_deletions()
+        if not deletions:
+            return
+        with self.download_lock, file_lock(self.local_lock):
+            path = self.cache / "read.json"
+            marks = read_state(path)
+            kept = {key: mark for key, mark in marks.items() if not is_deleted_paper(
+                {"key": key}, mark.get("pushed_at", "") if isinstance(mark, dict) else "", deletions)}
+            if kept != marks:
+                atomic_write(path, format_state(path.name, kept))
+            self.fetcher(store).prune_deleted_papers(deletions)
+            self.jobs.prune_deleted_downloads(deletions)
+
+    def delete_paper(self, key, body):
+        workspace_id = body.get("workspace_id")
+        if not workspace_id or workspace_id != self.workspaces.active_id():
+            raise ApiError(409, "工作空间已切换，请刷新论文列表后再删除")
+        pushed_at = body.get("pushed_at")
+        if not isinstance(pushed_at, str) or not pushed_at.strip():
+            raise ConfigError("请从论文详情发起删除")
+        datetime.fromisoformat(pushed_at)
+        with self.download_lock, self.store() as store:
+            keys = store.delete_paper(key, pushed_at)
+            if not keys:
+                raise ApiError(404, "找不到这篇论文")
+            self._prune_deleted_papers(store)
+        return {"deleted": keys}
 
     def paper_rows(self, store, keys):
         rows = {row["key"]: row for row in store.recent_pushed(None)}
@@ -470,7 +514,7 @@ class Console:
         with self.store() as store:
             row = self.paper_rows(store, [key])[0]
             store.add_feedback(key, label, row.get("topic", ""), row["title"], row.get("s2_ref"),
-                               reason=reason, actor=actor, scope=scope)
+                               reason=reason, actor=actor, scope=scope, pushed_at=row.get("pushed_at", ""))
         return {"key": key, "label": label}
 
     def clear_feedback(self, key):
@@ -482,13 +526,12 @@ class Console:
         key, read = body.get("key"), body.get("read")
         if not isinstance(key, str) or not isinstance(read, bool):
             raise ConfigError("阅读状态无效")
-        with self.store() as store:
-            self.paper_rows(store, [key])
         path = self.cache / "read.json"
-        with file_lock(self.local_lock):
+        with file_lock(self.local_lock), self.store() as store:
+            row = self.paper_rows(store, [key])[0]
             marks = read_state(path)
             if read:
-                marks[key] = True
+                marks[key] = {"pushed_at": row.get("pushed_at") or now()}
             else:
                 marks.pop(key, None)
             atomic_write(path, format_state(path.name, marks))
@@ -679,6 +722,7 @@ class Console:
             return search_papers.get(identifier)
 
         jobs = []
+        requested_at = now()
         for identifier in identifiers:
             def work(log, identifier=identifier):
                 with workspace.store() as store:
@@ -692,8 +736,14 @@ class Console:
                     elif indexed := fetcher.indexed().get(identifier):
                         paper = from_history(indexed.get("paper") or indexed)
                     else:
+                        if identifier in keys and is_deleted_paper({"key": identifier}, "", store.paper_deletions()):
+                            raise ApiError(404, "找不到下载所选的论文")
                         paper = resolve_target(fetcher.cfg, identifier)
                     with workspace.download_lock:
+                        if is_deleted_paper({"key": identifier, "arxiv_id": paper.arxiv_id,
+                                             "doi": paper.doi, "openalex_id": paper.openalex_id},
+                                            requested_at, store.paper_deletions()):
+                            raise ValueError("这篇论文已删除，请重新提交下载任务")
                         result = fetcher.fetch(paper, key=identifier if known else None,
                                                target=identifier, log=log)
                     return {"items": [result]}
@@ -763,6 +813,8 @@ class Console:
                 result = git.pull(code=True, data_dir=self.data)
         else:
             result = git.pull(code=code, data_dir=self.data)
+        with self.store() as store:
+            self._prune_deleted_papers(store)
         self.option("pull_at", now())
         if code:
             result.update(release_update.diff_flags(git, result["previous_revision"], result["code_revision"]))
@@ -818,7 +870,9 @@ class Console:
             if not push:
                 return workspace._pull(log, code=body.get("code") is True)
             log("推送配置、反馈、脱敏清单和本地运行状态")
-            result = workspace.git.push("radar: sync local console")
+            result = workspace.git.push("radar: sync local console", data_dir=workspace.data)
+            with workspace.store() as store:
+                workspace._prune_deleted_papers(store)
             if result["skipped"]:
                 log("云端分支缺少新版归档脚本，原日报工作流保持不变")
             return result
@@ -852,6 +906,7 @@ class Console:
                     with workspace.store() as store:
                         seen = next((r for r in store.runs() if r.get("success", True) and
                                      not r.get("dry_run") and r.get("mode") == "ci" and
+                                     not (r.get("stats") or {}).get("lookback_partial_override") and
                                      datetime.fromisoformat(r["at"]) >= slot), None)
                     if seen:
                         workspace.option("run_slot", slot.isoformat())
@@ -1094,7 +1149,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.command in {"GET", "HEAD"}:
             self.read_request(path, parse_qs(query))
         elif self.command == "DELETE":
-            self.delete_request(path)
+            self.delete_request(path, body)
         else:
             self.write_request(path, body)
 
@@ -1233,7 +1288,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         raise ApiError(404, "操作不存在")
 
-    def delete_request(self, path):
+    def delete_request(self, path, body):
+        if match := re.fullmatch(r"/api/papers/([^/]+)", path):
+            self.send_json(self.app.delete_paper(unquote(match[1]), body))
+            return
         if match := re.fullmatch(r"/api/(workspaces|feedback|downloads|search/adhoc)/([^/]+)", path):
             app = self.app
             handlers = {"workspaces": app.remove_workspace, "feedback": app.clear_feedback,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import tempfile
@@ -10,7 +11,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-STATE_FILES = ("pushed.jsonl", "feedback.jsonl", "runs.jsonl", "versions.json")
+from .models import norm_arxiv, norm_doi, norm_openalex
+
+PAPER_DELETIONS = "paper_deletions.json"
+PAPER_HISTORY = ("pushed.jsonl", "feedback.jsonl")
+STATE_FILES = (PAPER_DELETIONS, *PAPER_HISTORY, "runs.jsonl", "versions.json")
 PAPER_STATE_FIELDS = ("inbox_state", "dedup_cleared", "state_updated_at")
 
 
@@ -93,6 +98,37 @@ def feedback_order(row: dict) -> tuple:
             json.dumps(row, sort_keys=True))
 
 
+def paper_identifiers(row: dict) -> set[str]:
+    identifiers = {row["key"]} if row.get("key") else set()
+    for field, prefix, normalize in (("arxiv_id", "arxiv", norm_arxiv), ("doi", "doi", norm_doi),
+                                     ("openalex_id", "openalex", norm_openalex)):
+        if value := normalize(row.get(field)):
+            identifiers.add(f"{prefix}:{value}")
+    return identifiers
+
+
+def deletion_id(identifier: str) -> str:
+    return hashlib.sha256(identifier.encode("utf-8")).hexdigest()
+
+
+def paper_deleted_at(row: dict, deletions: dict) -> str:
+    if not deletions:
+        return ""
+    return max((deletions.get(deletion_id(identifier), "") for identifier in paper_identifiers(row)), default="")
+
+
+def is_deleted_paper(row: dict, stamp: str, deletions: dict) -> bool:
+    cutoff = paper_deleted_at(row, deletions)
+    return bool(cutoff and (not stamp or timestamp_key(stamp) <= cutoff))
+
+
+def live_paper_history(name, rows, deletions):
+    if not deletions or name not in PAPER_HISTORY:
+        return rows
+    return [row for row in rows if not is_deleted_paper(
+        row, row.get("pushed_at") or row.get("created_at", ""), deletions)]
+
+
 def _merge_pushed(left, right):
     content_by_key = {}
     state_by_key = {}
@@ -113,8 +149,13 @@ def _merge_pushed(left, right):
             for key in sorted(content_by_key, key=lambda key: (content_by_key[key][0][0], key))]
 
 
-def merge_state(name: str, left, right):
+def merge_state(name: str, left, right, *, deletions=None):
     """Union events and resolve repeated identifiers by timestamp and stable tie-break."""
+    if name == PAPER_DELETIONS:
+        return {ident: max(timestamp_key(left.get(ident, "")), timestamp_key(right.get(ident, "")))
+                for ident in left.keys() | right.keys()}
+    left = live_paper_history(name, left, deletions)
+    right = live_paper_history(name, right, deletions)
     if name == "versions.json":
         merged = {}
         for key in left.keys() | right.keys():

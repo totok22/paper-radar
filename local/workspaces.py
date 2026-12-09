@@ -36,6 +36,10 @@ class WorkspaceRegistry:
     def list(self) -> list[dict]:
         return [self._metadata(entry) for entry in self._read()]
 
+    def active_id(self) -> str | None:
+        return next((entry["id"] for entry in self._read()
+                     if Path(entry["config_path"]) == self.current_config_path), None)
+
     def add(
         self, name: str, config_path: str | Path, *, mode: str = "local",
         description: str = "", initialize: bool = False,

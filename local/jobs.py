@@ -8,7 +8,7 @@ from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
-from paper_radar.state import atomic_write, format_state, read_state
+from paper_radar.state import atomic_write, format_state, is_deleted_paper, read_state
 from paper_radar.store import now
 
 ACTIVE = {"queued", "running"}
@@ -41,6 +41,23 @@ class Jobs:
         with self.lock:
             return deepcopy(self.rows.get(job_id))
 
+    def prune_deleted_downloads(self, deletions):
+        with self.lock:
+            removed = []
+            for job_id, job in self.rows.items():
+                if job["kind"] != "fetch":
+                    continue
+                items = (job.get("result") or {}).get("items", [])
+                if is_deleted_paper({"key": job.get("token")}, job["created_at"], deletions) or any(
+                    is_deleted_paper({**(item.get("paper") or {}), "key": item.get("key")},
+                                     job["created_at"], deletions) for item in items
+                ):
+                    removed.append(job_id)
+            if removed:
+                for job_id in removed:
+                    self.rows.pop(job_id)
+                self._save()
+
     def submit(self, kind, function, *, token=None):
         with self.lock:
             if token is not None:
@@ -60,12 +77,16 @@ class Jobs:
     def _run(self, job_id, function):
         def log(message):
             with self.lock:
+                if job_id not in self.rows:
+                    return
                 lines = self.rows[job_id]["log"]
                 lines.append(str(message).rstrip()[:1600])
                 del lines[:-250]
                 self._save()
 
         with self.lock:
+            if job_id not in self.rows:
+                return
             self.rows[job_id].update(status="running", started_at=now())
             self._save()
         try:
@@ -75,8 +96,9 @@ class Jobs:
             logger.warning("job %s failed: %s", job_id, exc)
             fields = {"status": "failed", "error": str(exc)[:600]}
         with self.lock:
-            self.rows[job_id].update(**fields, finished_at=now())
-            self._save()
+            if job_id in self.rows:
+                self.rows[job_id].update(**fields, finished_at=now())
+                self._save()
 
     def close(self):
         self.downloads.shutdown(wait=True, cancel_futures=True)

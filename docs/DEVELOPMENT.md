@@ -98,7 +98,7 @@ python -m paper_radar weekly --dry-run
 
 ### 1. 检索、过滤与重排（`paper_radar/pipeline.py`）
 
-1. **计算回溯窗口**：若未传入 `--days` 且开启 `schedule.auto_lookback`，则根据 `data/runs.jsonl` 中最近一次成功的非 `dry_run` / 非 `no_mark` 运行时间计算天数，加上 `overlap_days` 后限制在 `[min_lookback_days, max_lookback_days]` 区间内。
+1. **计算回溯窗口**。新工作空间使用 `schedule.lookback_mode: adaptive`。首次采用 `schedule.first_lookback_days`，默认 14 天。后续按距上次成功检索的日历天数加 2 天，至少查 3 天。自动补查上限至少为 30 天，稀疏的自定义计划会按相邻的调度间隔扩大上限。试运行、失败、不写历史的运行和少于计划范围的单次覆盖均不推进自适应模式的起点。`--days` 优先于计划。旧配置继续使用 `auto_lookback` 和原有的最短、最长及重叠天数。运行记录保存基础日期范围和超出上限的天数。
 2. **多源召回**：按 `sources` 配置依次从启用的数据源（`arxiv`、`openalex`、`journals`、`semantic_scholar`、`deepseek_search`、`rss`）拉取候选文献；若启用 `watchlist`，同步执行引文追踪与预印本转正检查。单个数据源失败时记录异常并继续其余数据源。
 3. **去重与基础过滤**：通过 `dedup.py` 按 `arxiv_id`、`doi`、`openalex_id`、规范化标题（保留中文并兼容全角字符）及编辑相似度（`dedup_fuzzy`）与 `Store.seen_keys()` / `Store.seen_titles()` 去重，同时结合 `versions.json` 中的 arXiv/DOI 映射关联同一篇论文的不同版本；随后按 `zotero_manifest.json` 排除已收藏条目，并过滤摘要长度低于 `min_abstract_chars`（默认 80）的记录。
 4. **领域过滤与预筛**：启用 `domain.enabled` 时按领域词表与方向门槛规则过滤；之后利用子方向描述及正/负种子向量做嵌入预筛（`embedding.provider: auto` 按远程嵌入 API → 本地 `BAAI/bge-small-en-v1.5` → TF-IDF 顺序回退）。
@@ -121,6 +121,7 @@ python -m paper_radar weekly --dry-run
 |---|---|
 | `config.yaml` | 研究方向、数据源开关、排序参数、订阅周期与本机下载配置 |
 | `data/pushed.jsonl` | 已推送论文历史及收件箱状态（含 `inbox_state`、`dedup_cleared`、`state_updated_at`） |
+| `data/paper_deletions.json` | 论文标识的 SHA-256 指纹与删除时间。可从旧数据仓库缺省读取 |
 | `data/feedback.jsonl` | 点赞（`1`）、点踩（`-1`）及撤销（`0`）事件流 |
 | `data/runs.jsonl` | 每次运行的时间戳、运行模式、是否成功及各源召回统计 |
 | `data/versions.json` | 追踪论文的 arXiv 预印本与正式出版 DOI 映射关系 |
@@ -135,7 +136,7 @@ python -m paper_radar weekly --dry-run
 | `.env` | 本机环境变量与密钥（已列入 `.gitignore`，文件权限 `0600`） |
 | `.cache/radar_cache.sqlite` | 外部 API 响应、嵌入向量、学者与引用追踪缓存（CI 中通过 `actions/cache` 缓存） |
 | `.cache/console.json` | 本机界面偏好、GitHub 代理模式、仓库绑定账号、本机定时开关与 `auto_pull` 标记 |
-| `.cache/read.json` | 收件箱条目的本地已读 / 未读状态 |
+| `.cache/read.json` | 旧版阅读标记，由兼容接口读取，在永久删除时清理 |
 | `.cache/local_downloads.json` | 本地已下载 PDF 的文件索引与元数据 |
 | `.cache/jobs.json` | 控制台后台任务队列记录 |
 | `.cache/adhoc_searches/*.json` | 主动检索历史（最多保留最近 200 条） |
@@ -147,6 +148,8 @@ python -m paper_radar weekly --dry-run
 
 - **锁与原子写**：所有状态文件修改都在 `file_lock`（POSIX 下使用 `fcntl.flock`，Windows 下使用 `msvcrt.locking`）保护下执行，通过同目录临时文件写入 + `fsync` + `os.replace` 原子替换。
 - **`pushed.jsonl` 合并**：按论文 `key` 分别维护论文内容（按 `pushed_at` 取较新记录）与收件箱状态字段（`inbox_state`、`dedup_cleared`、`state_updated_at`，按 `state_updated_at` 优先取较新状态），避免多端并发推送或归档相互覆盖。
+- 永久删除先写入删除时间，再清理推荐和反馈。同一篇论文的精确标识及已知版本别名共用该时间。Git 同步先合并删除记录，再滤掉两端截至删除时的旧推荐和反馈。更晚的推荐可创建新记录。去重只读取仍有效的推荐历史。
+- 收件箱接口兼容旧版移出状态。列表把这些记录归入已归档。归档和撤销请求携带状态版本，避免覆盖其他端更新的状态。
 - **`feedback.jsonl` / `runs.jsonl` / `versions.json` 合并**：`feedback.jsonl` 按完整 JSON 序列化去重后按标准化 UTC 时间排序；`runs.jsonl` 按 `id` 去重；`versions.json` 按 `checked_at` 合并非空字段。
 - **去重跳过规则**：`Store.seen_keys()` 与 `Store.seen_titles()` 会跳过 `dedup_cleared == True` 的条目，并在 `versions.json` 命中时同时加入对应 arXiv 与 DOI 键。
 - **选择性 Git 同步**：`paper_radar.git_state` 在不更改用户工作区其它代码的前提下完成 `data/*.jsonl`、`versions.json`、`reports/` 与配置/清单的拉取和推送，并在检测到旧版 `data/state.sqlite` 时自动执行只读兼容迁移。

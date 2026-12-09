@@ -70,19 +70,20 @@ python3 -m local.installer
 
 ### 首次初始化
 
-新克隆仓库建议先清除示例历史记录并切换为通用空白模板。Windows 使用 `.\.venv\Scripts\python.exe` 执行同样的子命令。
+从公开主分支新克隆的工作空间带有默认研究方向，收件箱从空白开始。Windows 使用 `.\.venv\Scripts\python.exe` 执行同样的子命令。
 
 ```bash
 # 云端定时 + 本机控制台（推荐：程序与个人数据双仓分离，便于一键更新）
 .venv/bin/python -m paper_radar init --data-dir ../paper-radar-data
 .venv/bin/python -m paper_radar -c ../paper-radar-data/config.yaml ui
 
-# 纯本地模式：关闭后台自动拉取 GitHub
-.venv/bin/python -m paper_radar init --force --local-only
-
-# 单仓 Fork 协同（个人配置与代码在同一仓库）
-.venv/bin/python -m paper_radar init --force --clean-reports
+# 纯本地模式，保留研究方向并关闭后台自动拉取 GitHub
+.venv/bin/python -m paper_radar init --local-only
 ```
+
+独立数据工作空间默认使用通用配置。想沿用公开仓库的研究方向，可以在初始化后把公开仓库的 `config.yaml` 复制到数据工作空间。
+
+`--force` 会覆盖研究方向并清空现有运行记录。需要重置时请先备份，另加 `--clean-reports` 可以清理历史报告。
 
 启动控制台后建议按以下顺序完成初次设置：
 

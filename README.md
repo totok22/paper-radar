@@ -21,6 +21,8 @@
 
 ## 快速上手
 
+克隆公开主分支后，可以直接使用 `config.yaml` 里的研究方向和检索设置。收件箱从空白开始。想从通用配置开始，可以使用 [config.example.yaml](config.example.yaml)。
+
 ### 方式 1：纯云端定时（无需在本机安装环境）
 
 推荐新建一个**私有仓库**，在其中引用本仓库提供的 `Reusable Workflow`（可复用工作流：由 GitHub 自动拉取官方最新代码来运行，你的配置与历史数据保存在自己的私有仓库中，更新上游程序时通常不需要合并代码）。
@@ -36,7 +38,7 @@
    - 可选云端 Zotero 去重：`ZOTERO_ID`、`ZOTERO_KEY`（仅需 Library 只读权限），同时在 `config.yaml` 中将 `zotero.enabled` 设为 `true`。
 5. **试跑与调整周期**：进入仓库 **Actions → paper-radar daily → Run workflow**，`dry_run` 选 `true` 可先生成报告而不发送飞书。默认周期为每周一北京时间 08:30（UTC `30 0 * * 1`），修改 `.github/workflows/daily.yml` 的 `schedule.cron` 即可调整。
 
-> 如果直接 Fork 本仓库，可在 Actions 中运行 `paper-radar init (纯云端初始化)` 并输入 `RESET` 清空示例历史；但公开 Fork 会公开你的研究方向，且后续需要自行合并上游代码更新。
+> 如果直接 Fork 本仓库，可以沿用默认研究方向。只有需要重置为通用配置并清空现有记录时，才运行 `paper-radar init (纯云端初始化)` 并输入 `RESET`。公开 Fork 中提交的配置和历史记录对外可见。
 
 ### 方式 2：云端定时 + 本机控制台（推荐：程序与数据双仓分离）
 
@@ -57,7 +59,7 @@ python3 -m local.installer
 .venv/bin/python -m paper_radar init --data-dir ../paper-radar-data
 ```
 
-该命令会在 `../paper-radar-data` 自动生成 `config.yaml`、`data/`、`.gitignore` 与引用官方引擎的 `.github/workflows/daily.yml`。把它们推送到你的私有数据仓库后，即可用该数据仓库启动控制台：
+该命令会在 `../paper-radar-data` 生成通用配置、空的历史记录、`.gitignore` 和云端工作流。如果想沿用公开仓库的研究方向，把公开仓库的 `config.yaml` 复制过去。推送到私有数据仓库后，用该配置启动控制台。
 
 ```bash
 cd ../paper-radar-data && git add . && git commit -m "init paper-radar data" && git push
@@ -83,18 +85,18 @@ cd ../paper-radar && .venv/bin/python -m paper_radar -c ../paper-radar-data/conf
 ```bash
 # macOS / Ubuntu
 python3 -m local.installer
-.venv/bin/python -m paper_radar init --force --local-only
+.venv/bin/python -m paper_radar init --local-only
 .venv/bin/python -m paper_radar ui
 ```
 
 ```powershell
 # Windows (PowerShell)
 py -3.12 -m local.installer
-.\.venv\Scripts\python.exe -m paper_radar init --force --local-only
+.\.venv\Scripts\python.exe -m paper_radar init --local-only
 .\.venv\Scripts\python.exe -m paper_radar ui
 ```
 
-`--local-only` 会关闭后台自动拉取 GitHub，并生成干净配置与空的历史记录。
+`--local-only` 会关闭后台自动拉取 GitHub，并保留现有 `config.yaml`。
 
 2. **配置模型（可选）与方向**：打开 [http://127.0.0.1:8765](http://127.0.0.1:8765)，在 **系统设置 → 密钥与通知** 按需填写 `LLM_API_KEY`（不配置飞书也能在本地运行并查看结果），在 **研究方向** 填写需要追踪的主题。
 3. **运行并查看结果**：进入 **运行与计划 → 本地运行**，将投递方式选为「仅写入收件箱（不发飞书）」，点击「立即运行」或「开启本机定时」。检索结果直接进入 **论文收件箱**。

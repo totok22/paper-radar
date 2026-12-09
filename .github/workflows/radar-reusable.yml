@@ -1,0 +1,124 @@
+name: Paper Radar engine
+
+"on":
+  workflow_call:
+    inputs:
+      engine_ref:
+        type: string
+        default: main
+      engine_repo:
+        type: string
+        default: totok22/paper-radar
+      days:
+        type: string
+        default: ""
+      dry_run:
+        type: boolean
+        default: false
+      notify:
+        type: string
+        default: auto
+    secrets:
+      FEISHU_WEBHOOK: {required: false}
+      FEISHU_SECRET: {required: false}
+      LLM_API_KEY: {required: false}
+      LLM_BASE_URL: {required: false}
+      LLM_MODEL: {required: false}
+      S2_API_KEY: {required: false}
+      OPENALEX_API_KEY: {required: false}
+      OPENALEX_EMAIL: {required: false}
+      EMBED_API_KEY: {required: false}
+      EMBED_BASE_URL: {required: false}
+      EMBED_MODEL: {required: false}
+      UNPAYWALL_EMAIL: {required: false}
+      CORE_API_KEY: {required: false}
+      ZOTERO_ID: {required: false}
+      ZOTERO_KEY: {required: false}
+      FEISHU_APP_ID: {required: false}
+      FEISHU_APP_SECRET: {required: false}
+      FEISHU_RECEIVE_ID: {required: false}
+      FEISHU_RECEIVE_ID_TYPE: {required: false}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: paper-radar-engine
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout caller workspace
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Checkout radar engine
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.engine_repo }}
+          ref: ${{ inputs.engine_ref }}
+          path: _engine
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: _engine/requirements.txt
+      - run: pip install -r _engine/requirements.txt markdown
+      - uses: actions/cache@v5
+        with:
+          path: .cache/radar_cache.sqlite
+          key: radar-cache-v2-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: radar-cache-v2-${{ runner.os }}-
+      - name: Run paper-radar
+        id: radar
+        env:
+          # A caller fork may still contain an older paper_radar package in its root.
+          PYTHONSAFEPATH: "1"
+          PYTHONPATH: _engine
+          RADAR_DAYS: ${{ inputs.days }}
+          RADAR_DRY_RUN: ${{ inputs.dry_run }}
+          RADAR_NOTIFY: ${{ inputs.notify }}
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          FEISHU_SECRET: ${{ secrets.FEISHU_SECRET }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          S2_API_KEY: ${{ secrets.S2_API_KEY }}
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+          OPENALEX_EMAIL: ${{ secrets.OPENALEX_EMAIL }}
+          EMBED_API_KEY: ${{ secrets.EMBED_API_KEY }}
+          EMBED_BASE_URL: ${{ secrets.EMBED_BASE_URL }}
+          EMBED_MODEL: ${{ secrets.EMBED_MODEL }}
+          UNPAYWALL_EMAIL: ${{ secrets.UNPAYWALL_EMAIL }}
+          CORE_API_KEY: ${{ secrets.CORE_API_KEY }}
+          ZOTERO_ID: ${{ secrets.ZOTERO_ID }}
+          ZOTERO_KEY: ${{ secrets.ZOTERO_KEY }}
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_RECEIVE_ID: ${{ secrets.FEISHU_RECEIVE_ID }}
+          FEISHU_RECEIVE_ID_TYPE: ${{ secrets.FEISHU_RECEIVE_ID_TYPE }}
+        run: |
+          args=(--mode ci --notify "$RADAR_NOTIFY")
+          if [ -n "$RADAR_DAYS" ]; then args+=(--days "$RADAR_DAYS"); fi
+          if [ "$RADAR_DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          python -m paper_radar -c config.yaml run "${args[@]}"
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: paper-radar-report-${{ github.run_id }}
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Publish state and reports to caller branch
+        if: ${{ !cancelled() && !inputs.dry_run && github.ref_type == 'branch' && (steps.radar.outcome == 'success' || steps.radar.outcome == 'failure') }}
+        env:
+          PYTHONSAFEPATH: "1"
+          PYTHONPATH: _engine
+        run: |
+          bash _engine/.github/scripts/commit-state.sh "radar: $(date -u +%F) state & report" \
+            data/paper_deletions.json data/pushed.jsonl data/feedback.jsonl data/versions.json data/runs.jsonl reports/

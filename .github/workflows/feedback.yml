@@ -1,0 +1,47 @@
+name: paper-radar feedback
+
+# 在 GitHub 网页/手机 App 上手动触发：Actions → paper-radar feedback → Run workflow
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "like / dislike"
+        required: true
+        default: like
+      target:
+        description: "paper key（飞书卡片里的 arxiv:xxxx）、arXiv ID、DOI"
+        required: true
+      topic:
+        description: "子方向 id（可空）"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+# Serialize workflow runs. Local feedback also merges by event timestamp.
+concurrency:
+  group: paper-radar
+  cancel-in-progress: false
+
+jobs:
+  feedback:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt
+      # Inputs go through env, never into the script text, so a crafted target
+      # cannot inject shell.
+      - env:
+          FB_ACTION: ${{ github.event.inputs.action }}
+          FB_TARGET: ${{ github.event.inputs.target }}
+          FB_TOPIC: ${{ github.event.inputs.topic }}
+        run: |
+          python -m paper_radar feedback "$FB_ACTION" "$FB_TARGET" ${FB_TOPIC:+--topic "$FB_TOPIC"}
+      - env:
+          FB_ACTION: ${{ github.event.inputs.action }}
+          FB_TARGET: ${{ github.event.inputs.target }}
+        run: |
+          bash .github/scripts/commit-state.sh "radar: feedback $FB_ACTION $FB_TARGET" data/feedback.jsonl

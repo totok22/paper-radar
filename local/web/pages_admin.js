@@ -3089,7 +3089,7 @@ function renderSecretsEditor(ctx) {
     try {
       const updated = await api.saveSecrets(payload, [], savesZotero ? zoteroDraft : undefined);
       if (state.secretsDraft !== draft) return;
-      state.secrets = { ...state.secrets, ...updated, github_secrets: data.github_secrets, github_repository: data.github_repository };
+      actions.applyLocalSecrets(updated);
       for (const k of keys) {
         if (k === 'ZOTERO_ID' || vals[k]?.secret) delete draft[k];
       }
@@ -3097,6 +3097,7 @@ function renderSecretsEditor(ctx) {
         delete draft.zoteroWeb;
         actions.loadConfig();
       }
+      if (savesZotero) actions.invalidateZotero();
       actions.toast(successMsg, 'ok');
     } catch (err) {
       if (state.secretsDraft === draft) actions.toast(`保存失败：${err.message}`, 'err');
@@ -3114,14 +3115,18 @@ function renderSecretsEditor(ctx) {
     actions.rerender();
     try {
       const updated = await api.saveSecrets({}, [key]);
-      state.secrets = { ...state.secrets, ...updated, github_secrets: data.github_secrets, github_repository: data.github_repository };
+      if (state.secretsDraft !== draft) return;
+      actions.applyLocalSecrets(updated);
       draft[key] = '';
+      if (zoteroKeys.includes(key)) actions.invalidateZotero();
       actions.toast(`已清除 ${key}`, 'ok');
     } catch (err) {
-      actions.toast(`清除失败：${err.message}`, 'err');
+      if (state.secretsDraft === draft) actions.toast(`清除失败：${err.message}`, 'err');
     } finally {
-      state.secretsSaving = false;
-      actions.rerender();
+      if (state.secretsDraft === draft) {
+        state.secretsSaving = false;
+        actions.rerender();
+      }
     }
   };
 
@@ -3495,16 +3500,17 @@ function renderSecretsEditor(ctx) {
         el('button', {
           type: 'button',
           class: 'btn btn-secondary',
-          disabled: syncingGh || !ready.gh_authed,
+          disabled: syncingGh || state.secretsSaving || !ready.gh_authed,
           title: ready.gh_authed ? '将本机已保存的非空密钥同步到 GitHub Actions Secrets' : '未登录 gh（纯本地模式无需同步）',
           onclick: async () => {
             if (!window.confirm('将本机 .env 中已填写的密钥同步到 GitHub Actions Secrets？')) return;
             try {
               const job = await api.syncSecretsGitHub();
+              if (state.secretsDraft !== draft) return;
               actions.trackJobs([job]);
               actions.toast('已启动同步密钥到 GitHub Actions Secrets', 'ok');
             } catch (err) {
-              actions.toast(`同步失败：${err.message}`, 'err');
+              if (state.secretsDraft === draft) actions.toast(`同步失败：${err.message}`, 'err');
             }
           },
         }, syncingGh ? '同步云端中…' : '一键同步到 GitHub Secrets'),

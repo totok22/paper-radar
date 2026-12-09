@@ -79,6 +79,7 @@ const state = {
   paperWorkspaceId: null,
   jobs: [],
   zotero: null,
+  zoteroLoad: null,
   zoteroDraft: null,
   zoteroDirty: false,
   zoteroSyncing: false,
@@ -132,6 +133,7 @@ const state = {
   githubLoadedOnce: false,
   githubAccounts: null,
   secrets: null,
+  secretsLoad: null,
   secretsDraft: {},
   secretsSaving: false,
   feishuTesting: false,
@@ -185,6 +187,7 @@ const state = {
 
   // Interest / Downloads / Maintenance / Ops state
   interestsProfile: null,
+  interestsProfileLoad: null,
   taskType: 'all',
   taskStatus: 'all',
   downloadSubtab: 'queue',
@@ -836,6 +839,8 @@ function resetWorkspaceScopedState() {
   state.paperWorkspaceId = null;
   state.loading.papers = false;
   state.zotero = null;
+  state.zoteroLoad = null;
+  state.loading.zotero = false;
   state.zoteroDraft = null;
   state.zoteroDirty = false;
   state.zoteroFilter = '';
@@ -880,10 +885,15 @@ function resetWorkspaceScopedState() {
   state.githubAccounts = null;
   state.ghAccountDraft = undefined;
   state.secrets = null;
+  state.secretsLoad = null;
   state.secretsDraft = {};
   state.secretsSaving = false;
+  state.loading.secrets = false;
+  state.loading.secretsCloud = false;
   state.evalCases = null;
   state.interestsProfile = null;
+  state.interestsProfileLoad = null;
+  state.loading.interestsProfile = false;
   state.downloadStats = null;
   state.downloadTargetsDraft = '';
   state.downloadedFilesQuery = '';
@@ -1057,10 +1067,13 @@ async function refreshSingleJob(id) {
 
 async function loadZotero(force = false, fromPoll = false) {
   if (state.loading.zotero && !force) return;
+  const request = Symbol();
+  state.zoteroLoad = request;
   state.loading.zotero = true;
   if (!state.zotero) rerender(fromPoll);
   try {
     const res = await api.getZoteroTree();
+    if (state.zoteroLoad !== request) return;
     state.zotero = res;
     if (!state.zoteroDirty || force) {
       const opts = res.options || {};
@@ -1082,11 +1095,22 @@ async function loadZotero(force = false, fromPoll = false) {
     }
     state.errors.zotero = null;
   } catch (err) {
-    state.errors.zotero = err.message;
+    if (state.zoteroLoad === request) state.errors.zotero = err.message;
   } finally {
-    state.loading.zotero = false;
-    rerender(fromPoll);
+    if (state.zoteroLoad === request) {
+      state.zoteroLoad = null;
+      state.loading.zotero = false;
+      rerender(fromPoll);
+    }
   }
+}
+
+function invalidateZotero() {
+  state.zotero = null;
+  state.zoteroLoad = null;
+  state.loading.zotero = false;
+  if (state.tab === 'zotero') loadZotero();
+  if (state.interestsProfile || state.loading.interestsProfile) loadInterestsProfile(true);
 }
 
 async function loadWatchlist(force = false, fromPoll = false) {
@@ -1129,16 +1153,23 @@ async function loadConfig(force = false, fromPoll = false) {
 
 async function loadInterestsProfile(force = false) {
   if (state.loading.interestsProfile && !force) return;
+  const request = Symbol();
+  state.interestsProfileLoad = request;
   state.loading.interestsProfile = true;
   if (!state.interestsProfile) rerender(true);
   try {
-    state.interestsProfile = await api.getInterestsProfile();
+    const profile = await api.getInterestsProfile();
+    if (state.interestsProfileLoad !== request) return;
+    state.interestsProfile = profile;
     state.errors.interestsProfile = null;
   } catch (err) {
-    state.errors.interestsProfile = err.message;
+    if (state.interestsProfileLoad === request) state.errors.interestsProfile = err.message;
   } finally {
-    state.loading.interestsProfile = false;
-    rerender(true);
+    if (state.interestsProfileLoad === request) {
+      state.interestsProfileLoad = null;
+      state.loading.interestsProfile = false;
+      rerender(true);
+    }
   }
 }
 
@@ -1257,45 +1288,66 @@ async function loadGitHub(force = false) {
   rerender(true);
 }
 
+function combineSecretStatus(local, cloud) {
+  return {
+    ...local,
+    github_checked: Boolean(cloud?.github_checked),
+    github_repository: cloud?.github_repository ?? null,
+    github_secrets: cloud?.github_secrets ?? null,
+    github_secrets_error: cloud?.github_secrets_error ?? null,
+    readiness: {
+      ...local.readiness,
+      gh_authed: Boolean(cloud?.readiness?.gh_authed && local.readiness?.gh_installed && local.readiness?.git_ok),
+    },
+  };
+}
+
+function applyLocalSecrets(data) {
+  state.secrets = combineSecretStatus(data, state.secrets);
+  state.errors.secrets = null;
+}
+
 async function loadSecrets(silent = false, refreshCloud = false) {
+  const draft = state.secretsDraft;
+  const previous = state.secrets;
+  const request = Symbol();
+  state.secretsLoad = request;
+  const isCurrent = () => state.secretsLoad === request && state.secretsDraft === draft;
   if (!silent && !state.secrets) {
     state.loading.secrets = true;
     rerender(true);
   }
-  const applyData = (data) => {
-    state.secrets = data;
-    state.errors.secrets = null;
-    const vals = data.values || {};
-    for (const [k, info] of Object.entries(vals)) {
-      if (k !== 'ZOTERO_ID' && !info.secret && state.secretsDraft[k] === undefined) {
-        state.secretsDraft[k] = info.value || '';
+  try {
+    const fast = await api.getSecrets(false, false);
+    if (!isCurrent()) return;
+    if (state.secrets === previous) {
+      applyLocalSecrets(fast);
+      for (const [key, info] of Object.entries(fast.values || {})) {
+        if (key !== 'ZOTERO_ID' && !info.secret && draft[key] === undefined) {
+          draft[key] = info.value || '';
+        }
       }
     }
-  };
-  try {
-    if (!state.secrets || !refreshCloud) {
-      const fast = await api.getSecrets(false, false);
-      applyData({
-        ...fast,
-        github_secrets: state.secrets?.github_secrets ?? null,
-        github_repository: state.secrets?.github_repository ?? null,
-        github_checked: Boolean(state.secrets?.github_checked && !refreshCloud),
-      });
-      state.loading.secrets = false;
-      rerender(true);
-    }
+    state.loading.secrets = false;
+    rerender(true);
     if (!state.secrets?.github_checked || refreshCloud) {
       state.loading.secretsCloud = true;
       rerender(true);
       const full = await api.getSecrets(true, refreshCloud);
-      applyData(full);
+      if (!isCurrent()) return;
+      // A cloud lookup can finish after a newer local save.
+      state.secrets = combineSecretStatus(state.secrets ?? full, full);
+      state.errors.secrets = null;
     }
   } catch (err) {
-    if (!state.secrets) state.errors.secrets = err.message;
+    if (isCurrent() && !state.secrets) state.errors.secrets = err.message;
   } finally {
-    state.loading.secrets = false;
-    state.loading.secretsCloud = false;
-    rerender(true);
+    if (isCurrent()) {
+      state.secretsLoad = null;
+      state.loading.secrets = false;
+      state.loading.secretsCloud = false;
+      rerender(true);
+    }
   }
 }
 
@@ -1594,7 +1646,7 @@ function handleJobTransitions(latestJobs) {
     else if (job.kind === 'github_ci') {
       loadGitHub(true);
     } else if (job.kind === 'github_secrets') {
-      loadSecrets(true);
+      loadSecrets(true, true);
     } else if (isCodeUpdateJob(job) || ['run', 'eval', 'git_pull', 'git_sync', 'schedule'].includes(job.kind)) {
       completedRunOrGit = true;
       if (ok && (job.kind === 'git_update' || job.result?.code)) checkForUpdate(true);
@@ -1866,6 +1918,7 @@ const actions = {
   loadPapers,
   loadJobs,
   loadZotero,
+  invalidateZotero,
   loadWatchlist,
   loadConfig,
   loadInterestsProfile,
@@ -1877,6 +1930,7 @@ const actions = {
   loadRuns,
   loadGitHub,
   loadSecrets,
+  applyLocalSecrets,
   loadEvalCases,
   checkForUpdate,
   loadChangelog,

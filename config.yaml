@@ -35,8 +35,8 @@ domain:
   exclude: [robotic manipulator, robot manipulator, manipulator arm, robotic arm,
     robot arm, gripper, grasping, end-effector, warehouse, surgical robot, 
         quadrotor, drone, uav, unmanned aerial, humanoid, quadruped, legged, 
-        biped, multi-robot, railway, locomotive, train control, agricultural robot,
-        fruit harvesting, epidemic model]
+        biped, multi-robot, railway, locomotive, train control, agricultural 
+        robot, fruit harvesting, epidemic model]
   embedding_negative: >-
     robotic manipulator arm grasping gripper warehouse surgical robot quadrotor UAV
     quadruped legged humanoid railway train agricultural harvesting epidemic model
@@ -231,8 +231,8 @@ zotero:
   manifest:
     enabled: true
   # 以下字段用于可选的旧版 Zotero 云端接口
-  enabled: false
-  library_type: user
+  enabled: true
+  library_type: group
   collection_map: {}
 
 # ============ 兴趣子方向（来自课题组方向图） ============
@@ -346,8 +346,10 @@ topics:
       data
     description: >-
       Trajectory feature extraction and clustering of driving data; learning or identifying
-      ego-vehicle chassis dynamics parameters (tire model, cornering stiffness, mass) from data;
-      data-driven / residual / neural vehicle dynamics models, Gaussian-process or physics-informed
+      ego-vehicle chassis dynamics parameters (tire model, cornering stiffness, mass)
+      from data;
+      data-driven / residual / neural vehicle dynamics models, Gaussian-process or
+      physics-informed
       models for ego-vehicle control (excluding surrounding-vehicle trajectory prediction).
     positive:
       - {id: "DOI:10.1109/IVS.2015.7225830", title: "Kinematic and Dynamic Vehicle

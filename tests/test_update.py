@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import re
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
+from threading import Event, Thread
 
 import pytest
+import requests
 
 from paper_radar import __version__, update
 
@@ -301,6 +305,117 @@ def test_cli_version():
                             cwd=ROOT, capture_output=True, text=True)
     assert result.returncode == 0
     assert result.stdout.strip() == f"paper_radar {__version__}"
+
+
+def test_console_update_restarts_on_same_port_and_workspace(tmp_path, repositories, monkeypatch):
+    repo = repositories
+    source, checkout = repo["source"], repo["checkout"]
+    for package in ("paper_radar", "local", "scripts"):
+        shutil.copytree(ROOT / package, source / package, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+    _version(source, FIXTURE_VERSION)
+    _commit(source, "console")
+    _git(source, "push")
+    _git(checkout, "pull", "--ff-only")
+    _version(source, "0.2.10")
+    _commit(source, "new release")
+    _git(source, "tag", "v0.2.10")
+    _git(source, "push", "--tags")
+
+    first_config, next_config = (tmp_path / name / "config.yaml" for name in ("first", "second"))
+    for config in (first_config, next_config):
+        config.parent.mkdir()
+        config.write_text("topics: []\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
+    log = tmp_path / "console.log"
+    with log.open("wb") as output, requests.Session() as session:
+        session.trust_env = False
+        launcher = subprocess.Popen(
+            [sys.executable, "-m", "paper_radar", "-c", str(first_config), "ui", "--port", "0"],
+            cwd=checkout, stdout=output, stderr=subprocess.STDOUT,
+        )
+
+        def eventually(check):
+            deadline = time.monotonic() + 15
+            while launcher.poll() is None and time.monotonic() < deadline:
+                try:
+                    if result := check():
+                        return result
+                except requests.ConnectionError:
+                    pass
+                time.sleep(0.05)
+            pytest.fail(log.read_text(encoding="utf-8", errors="replace"))
+
+        try:
+            ready = eventually(lambda: re.search(r"http://127\.0\.0\.1:\d+", log.read_text(encoding="utf-8", errors="replace")))
+            base = ready[0]
+
+            def get(path):
+                response = session.get(base + path, timeout=2)
+                response.raise_for_status()
+                return response.json()
+
+            def post(path, body):
+                response = session.post(base + path, json=body, timeout=2)
+                response.raise_for_status()
+                return response.json()
+
+            workspace = post("/api/workspaces", {"name": "Second", "config_path": str(next_config)})["workspace"]
+            post("/api/workspaces/switch", {"id": workspace["id"]})
+            update_info = get("/api/update")
+            job = post("/api/update", {"channel": "stable", **update_info["latest"]})
+            def completed_update():
+                row = get(f"/api/jobs/{job['id']}")
+                return row if row["status"] not in {"queued", "running"} else None
+
+            finished = eventually(completed_update)
+            assert finished["status"] == "succeeded", finished["error"]
+            assert finished["result"]["restart_required"] is True
+            overview = get("/api/overview")
+            assert overview["restart_supported"] is True
+            assert overview["version"] == FIXTURE_VERSION
+            before = get("/api/health")["instance"]
+            assert post("/api/restart", {})["instance"] == before
+
+            eventually(lambda: get("/api/health")["instance"] != before)
+            overview = get("/api/overview")
+            assert overview["version"] == "0.2.10"
+            assert finished["result"]["revision"].startswith(overview["commit"])
+            assert overview["workspace"]["id"] == workspace["id"]
+            assert get(f"/api/jobs/{job['id']}")["status"] == "succeeded"
+        finally:
+            if launcher.poll() is None:
+                if sys.platform == "win32":
+                    subprocess.run(["taskkill", "/PID", str(launcher.pid), "/T", "/F"],
+                                   check=False, capture_output=True, timeout=10)
+                else:
+                    launcher.terminate()
+                launcher.wait(timeout=10)
+
+
+def test_console_restart_keeps_active_jobs_running(tmp_path):
+    from local.server import create_server
+
+    config = tmp_path / "config.yaml"
+    config.write_text("topics: []\n", encoding="utf-8")
+    with create_server(config, port=0, restartable=True) as server:
+        release = Event()
+        server.app.jobs.submit("pipeline", lambda log: release.wait(5))
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/api/restart"
+            response = requests.post(url, json={}, timeout=2)
+            assert response.status_code == 409
+            assert not server.restarting
+            response = requests.post(url, json={}, headers={"Origin": "https://example.org"}, timeout=2)
+            assert response.status_code == 403
+            assert not server.restarting
+        finally:
+            release.set()
+            server.shutdown()
+            thread.join()
+            server.app.close()
 
 
 @pytest.mark.parametrize("mode", ["inherit", "direct", "manual"])

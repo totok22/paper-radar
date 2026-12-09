@@ -110,6 +110,7 @@ const state = {
   updateCheckedAt: 0,
   updateCheckError: '',
   updateApplyError: '',
+  updateRestartError: '',
   updateRequest: 0,
   codeUpdateResult: null,
   configTopicDir: '',
@@ -579,7 +580,7 @@ function renderOverview() {
   if (ov.version) {
     const updateAvailable = state.updateCheck?.available;
     const update = pendingCodeUpdate();
-    const label = update?.dependencies_installed === false ? '依赖待安装'
+    const label = state.loading.restartConsole ? '重启中' : update?.dependencies_installed === false ? '依赖待安装'
       : update?.restart_required ? '待重启' : updateAvailable ? '有更新' : '';
     items.push(el('button', {
       type: 'button',
@@ -1521,6 +1522,7 @@ function trackJobs(jobs) {
 function recordCodeUpdate(result) {
   if (!result) return;
   state.codeUpdateResult = result;
+  state.updateRestartError = '';
   if (result.dependencies_installed === false) {
     toast('代码已更新，依赖安装失败，可在「版本与更新」重试', 'warn');
   } else if (result.restart_required) {
@@ -1696,6 +1698,34 @@ function retryUpdateDependencies() {
   submitCodeUpdate(() => api.retryUpdateDependencies(result.revision));
 }
 
+async function restartConsole() {
+  if (state.loading.restartConsole) return;
+  state.loading.restartConsole = true;
+  state.updateRestartError = '';
+  rerender();
+  try {
+    const previous = await api.restartConsole();
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const health = await api.getConsoleHealth().catch(() => null);
+      if (health?.instance && health.instance !== previous.instance) {
+        if (state.tab === 'settings' && state.settingsSubtab === 'updates') {
+          history.replaceState({ reopenUpdates: true }, '');
+        }
+        window.location.reload();
+        return;
+      }
+    }
+    state.updateRestartError = '60 秒内未重新连上控制台。可稍后刷新页面，或查看启动日志。';
+  } catch (err) {
+    state.updateRestartError = err.message;
+  } finally {
+    state.loading.restartConsole = false;
+    rerender();
+  }
+}
+
 async function submitCodeUpdate(request) {
   if (state.loading.applyUpdate || state.jobs.some((job) => isCodeUpdateJob(job) && isJobActive(job))) return;
   state.loading.applyUpdate = true;
@@ -1842,6 +1872,7 @@ const actions = {
   setUpdateChannel,
   applyUpdate,
   retryUpdateDependencies,
+  restartConsole,
   pendingCodeUpdate,
   gitPull,
   gitSync,
@@ -2056,6 +2087,10 @@ function init() {
   }
   const initialHash = window.location.hash.replace(/^#/, '');
   const initialTab = VALID_TABS.has(initialHash) ? initialHash : 'papers';
+  if (history.state?.reopenUpdates) {
+    state.settingsSubtab = 'updates';
+    history.replaceState(null, '');
+  }
 
   navigate(initialTab, false);
   // Preload lightweight shared state non-disruptively

@@ -381,7 +381,7 @@ def _instructions(requirements_changed, restart_required):
     if requirements_changed:
         lines.append("依赖清单有变化，请手动运行 pip install -r requirements.txt（或按你的环境选择 requirements-local.txt）")
     if restart_required:
-        lines.append("请手动重启 Paper Radar 控制台，新版本才会生效")
+        lines.append("请重启 Paper Radar 控制台以加载新版本")
     if not lines:
         lines.append("本次更新无需额外操作")
     return lines

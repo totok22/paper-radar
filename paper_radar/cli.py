@@ -107,8 +107,10 @@ def main(argv=None):
                         format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("urllib3").setLevel(logging.WARNING)
     if args.cmd == "ui":
-        from local.server import serve
-        serve(args.config, args.port)
+        from local.launcher import launch
+        status = launch(args.config, args.port, verbose=args.verbose)
+        if status:
+            raise SystemExit(status)
         return
     if args.cmd == "init":
         from scripts.init_workspace import main as init_main

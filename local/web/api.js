@@ -71,6 +71,8 @@ export const api = {
   getChangelog: () => requestJson('/api/changelog'),
   applyUpdate: (channel, { tag, revision }) => sendJson('/api/update', 'POST', { channel, tag, revision }),
   retryUpdateDependencies: (revision) => sendJson('/api/update/dependencies', 'POST', { revision }),
+  restartConsole: () => sendJson('/api/restart', 'POST', {}),
+  getConsoleHealth: () => requestJson('/api/health', { signal: AbortSignal.timeout(2000) }),
   getPapers(params = {}) {
     const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value != null));
     return requestJson(query.size ? `/api/papers?${query}` : '/api/papers');

@@ -41,6 +41,7 @@
 │   ├── eval_runner.py           # 离线规则自检（读取 data/eval_set.json）
 │   ├── github_ci.py             # GitHub Actions 控制、Secrets 同步与仓库级 gh 账号令牌读取
 │   ├── jobs.py                  # 后台任务队列与日志持久化（.cache/jobs.json）
+│   ├── launcher.py              # 手动启动和登录自启共用的控制台启动与重启入口
 │   ├── schedule_tick.py         # launchd 备选触发脚本，调用 /api/schedule/tick
 │   ├── web/                     # 原生 ES Module 前端（index.html / app.js / pages_*.js / styles.css）
 │   ├── launchd/                 # macOS launchd plist 与 install.py

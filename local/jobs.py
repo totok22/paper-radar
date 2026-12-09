@@ -100,6 +100,6 @@ class Jobs:
                 self.rows[job_id].update(**fields, finished_at=now())
                 self._save()
 
-    def close(self):
-        self.downloads.shutdown(wait=True, cancel_futures=True)
-        self.ops.shutdown(wait=True, cancel_futures=True)
+    def close(self, *, cancel_pending=True):
+        self.downloads.shutdown(wait=True, cancel_futures=cancel_pending)
+        self.ops.shutdown(wait=True, cancel_futures=cancel_pending)

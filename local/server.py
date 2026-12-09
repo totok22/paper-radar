@@ -114,9 +114,12 @@ class Console:
         workspace.workspaces = copy(self.workspaces)
         return workspace
 
-    def close(self):
+    def close(self, *, cancel_pending=True):
         for jobs in self._job_queues.values():
-            jobs.close()
+            jobs.close(cancel_pending=cancel_pending)
+
+    def has_active_jobs(self):
+        return any(row["status"] in ACTIVE for jobs in self._job_queues.values() for row in jobs.list())
 
     def workspace_list(self):
         entries = self.workspaces.list()
@@ -985,6 +988,8 @@ class Console:
         while not self.stop.wait(25):
             try:
                 with self.workspace_lock:
+                    if self.stop.is_set():
+                        return
                     current = time.monotonic()
                     if config_path != self.config_path:
                         config_path = self.config_path
@@ -1121,6 +1126,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = self.input(allow_empty=optional)
             app = self.server.app
             with app.workspace_lock:
+                if self.server.restarting and body is not None:
+                    raise ApiError(503, "控制台正在重启，请稍后重试")
                 if ((self.command == "POST" and path in {"/api/workspaces", "/api/workspaces/switch", "/api/github/account"})
                         or (self.command == "DELETE" and path.startswith("/api/workspaces/"))):
                     self._app = app
@@ -1156,7 +1163,9 @@ class Handler(BaseHTTPRequestHandler):
     def read_request(self, path, query):
         app = self.app
         endpoints = {
-            "/api/overview": app.overview, "/api/papers": lambda: app.papers(query),
+            "/api/overview": lambda: {**app.overview(), "restart_supported": self.server.restartable},
+            "/api/health": lambda: {"instance": self.server.instance},
+            "/api/papers": lambda: app.papers(query),
             "/api/jobs": lambda: {"jobs": app.jobs.list()}, "/api/config": app.editor.get,
             "/api/watchlist": app.watchlist, "/api/zotero/tree": app.zotero_tree,
             "/api/github/ci": app.github_status, "/api/github/proxy": app.github_proxy,
@@ -1229,6 +1238,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(app.preferences(body))
                 return
             raise ApiError(404, "操作不存在")
+        if path == "/api/restart":
+            self.restart_console()
+            return
         handlers = {
             "/api/feedback": lambda: app.feedback(body), "/api/read": lambda: app.mark_read(body),
             "/api/config/validate": lambda: app.editor.save(body.get("config"), body.get("revision"), validate_only=True),
@@ -1288,6 +1300,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         raise ApiError(404, "操作不存在")
 
+    def restart_console(self):
+        server = self.server
+        app = server.app
+        if not server.restartable:
+            raise ApiError(409, "请重新运行控制台启动命令以启用页面重启")
+        with app.workspace_lock:
+            if server.restarting:
+                raise ApiError(503, "控制台正在重启，请稍后重试")
+            if app.has_active_jobs():
+                raise ApiError(409, "还有后台任务在运行，请等任务完成后重启")
+            server.restarting = True
+            app.stop.set()
+        try:
+            self.send_json({"instance": server.instance}, 202)
+        finally:
+            server.shutdown()
+
     def delete_request(self, path, body):
         if match := re.fullmatch(r"/api/papers/([^/]+)", path):
             self.send_json(self.app.delete_paper(unquote(match[1]), body))
@@ -1306,10 +1335,10 @@ def preferred_port():
     return int(raw) if raw.isdigit() else PORT
 
 
-def create_server(config_path, port=None):
+def create_server(config_path, port=None, *, restartable=False, exact_port=False):
     port = preferred_port() if port is None else port
     last_error = None
-    for candidate in range(port, port + 1000):
+    for candidate in range(port, port + (1 if exact_port else 1000)):
         try:
             server = ThreadingHTTPServer((HOST, candidate), Handler)
         except OSError as exc:
@@ -1322,20 +1351,34 @@ def create_server(config_path, port=None):
         except Exception:
             server.server_close()
             raise
+        server.restartable = restartable
+        server.restarting = False
+        server.instance = uuid4().hex
         return server
-    raise OSError(f"{HOST} 从 {port} 起的 1000 个端口均无法绑定：{last_error}")
+    where = f"{HOST}:{port}" if exact_port else f"{HOST} 从 {port} 起的 1000 个端口"
+    raise OSError(f"无法绑定 {where}：{last_error}")
 
 
-def serve(config_path, port=None):
-    with create_server(config_path, port) as server:
-        background = Thread(target=server.app.background, daemon=True)
-        background.start()
-        LOG.info("本机控制台 http://%s:%s", HOST, server.server_port)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
-        finally:
-            server.app.stop.set()
+def serve(config_path, port=None, *, restartable=False, exact_port=False):
+    server = create_server(config_path, port, restartable=restartable, exact_port=exact_port)
+    app = server.app
+    background = Thread(target=app.background, daemon=True)
+    try:
+        with server:
+            # Finish requests already accepted before closing their job queues.
+            server.daemon_threads = False
+            background.start()
+            LOG.info("本机控制台 http://%s:%s", HOST, server.server_port)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                server.restarting = False
+            finally:
+                app.stop.set()
+    finally:
+        if background.ident is not None:
             background.join()
-            server.app.close()
+        app.close(cancel_pending=not server.restarting)
+    if server.restarting:
+        LOG.info("正在重启本机控制台")
+        return {"config_path": str(app.config_path), "port": server.server_port}

@@ -2788,7 +2788,11 @@ function renderUpdatesTab(ctx) {
   const checking = state.loading.updateCheck;
   const activeUpdate = state.jobs.find((job) => ['git_update', 'git_update_deps'].includes(job.kind) && isJobActive(job));
   const applying = state.loading.applyUpdate || Boolean(activeUpdate);
+  const restarting = state.loading.restartConsole;
   const nextSteps = actions.pendingCodeUpdate();
+  const readyToRestart = nextSteps?.restart_required
+    && (!nextSteps.requirements_changed || nextSteps.dependencies_installed === true);
+  const restartSupported = state.overview?.restart_supported;
   const latest = result?.latest;
   const latestNotes = result?.latest_notes;
   const channelLabel = state.updateChannel === 'beta' ? 'Beta 版' : '稳定版';
@@ -2801,10 +2805,18 @@ function renderUpdatesTab(ctx) {
   let badgeCls = 'badge';
   let status = '点击右上角「检查更新」查看可用版本。';
 
-  if (applying) {
+  if (restarting) {
+    badgeText = '重启中';
+    badgeCls = 'badge badge-accent';
+    status = '正在等待控制台重新连接…';
+  } else if (applying) {
     badgeText = '更新中';
     badgeCls = 'badge badge-accent';
     status = activeUpdate?.log?.at(-1) || '正在更新本机程序…';
+  } else if (nextSteps?.requirements_changed && !nextSteps.dependencies_installed) {
+    badgeText = '依赖待安装';
+    badgeCls = 'badge badge-warn';
+    status = '新版代码已写入本机，安装依赖后即可重启。';
   } else if (nextSteps?.restart_required) {
     badgeText = '待重启生效';
     badgeCls = 'badge badge-warn';
@@ -2845,7 +2857,7 @@ function renderUpdatesTab(ctx) {
         el('button', {
           type: 'button',
           class: 'btn btn-secondary btn-sm',
-          disabled: checking || applying,
+          disabled: checking || applying || restarting,
           onclick: () => actions.checkForUpdate(true),
         }, checking ? '检查中…' : '检查更新'),
         result?.available && latest && result.can_apply !== false && !nextSteps?.restart_required
@@ -2900,6 +2912,7 @@ function renderUpdatesTab(ctx) {
     ),
 
     state.updateApplyError ? el('p', { class: 'update-status cloud-error', style: { marginTop: '10px' }, role: 'alert' }, state.updateApplyError) : null,
+    state.updateRestartError ? el('p', { class: 'update-status cloud-error', style: { marginTop: '10px' }, role: 'alert' }, state.updateRestartError) : null,
 
     nextSteps?.requirements_changed || nextSteps?.restart_required ? el('div', { class: 'banner banner-warn', style: { marginTop: '12px' } },
       el('div', null,
@@ -2912,8 +2925,8 @@ function renderUpdatesTab(ctx) {
           ? el('div', null, '依赖已变更，请在当前 Python 环境运行 ',
               el('code', { class: 'mono' }, 'python -m pip install -r requirements-local.txt --index-url https://pypi.org/simple'), '。')
           : null,
-        nextSteps.restart_required && nextSteps.dependencies_installed !== false
-          ? el('div', null, '请重启本机控制台以加载新版代码。') : null,
+        readyToRestart ? el('div', null, restartSupported
+          ? '页面会在控制台恢复后自动刷新。' : '请按原启动方式重启控制台。') : null,
       ),
       nextSteps.dependencies_installed === false && nextSteps.revision ? el('button', {
         type: 'button',
@@ -2921,6 +2934,13 @@ function renderUpdatesTab(ctx) {
         disabled: applying,
         onclick: () => actions.retryUpdateDependencies(),
       }, '重试安装依赖') : null,
+      readyToRestart && restartSupported ? el('button', {
+        id: 'restart-console',
+        type: 'button',
+        class: 'btn btn-primary btn-sm',
+        disabled: applying || restarting,
+        onclick: () => actions.restartConsole(),
+      }, '重启控制台') : null,
     ) : null,
 
     el('div', { class: 'update-setting-row' },
@@ -2933,7 +2953,7 @@ function renderUpdatesTab(ctx) {
         el('select', {
           id: 'update-channel',
           class: 'select select-sm',
-          disabled: applying,
+          disabled: applying || restarting,
           'aria-describedby': 'update-channel-hint',
           value: state.updateChannel,
           onchange: (e) => actions.setUpdateChannel(e.target.value),

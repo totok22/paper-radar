@@ -175,6 +175,59 @@ def test_secrets_and_eval_and_sync_mode_http_endpoints(tmp_path, monkeypatch):
         server.server_close()
 
 
+def test_zotero_web_settings_round_trip_and_failed_secret_write(tmp_path, monkeypatch):
+    from urllib.error import HTTPError
+    from threading import Thread
+
+    monkeypatch.setattr("local.secrets_store.shutil.which", lambda name: None)
+    for key in ("ZOTERO_ID", "ZOTERO_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "zotero:\n  enabled: true\n  library_type: groups\n"
+        "  library_id: 123\n  api_key: legacy-key-xyz\n  manifest_path: data/local.json\n",
+        encoding="utf-8",
+    )
+    server = create_server(config_path, port=0)
+    url = f"http://127.0.0.1:{server.server_address[1]}/api/secrets?cloud=0"
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        _, initial = _http_json(url)
+        assert initial["zotero_web"] == {"library_type": "group", "enabled": True}
+        assert initial["values"]["ZOTERO_ID"]["value"] == "123"
+        assert initial["values"]["ZOTERO_KEY"]["configured"] is True
+        assert "legacy-key-xyz" not in json.dumps(initial)
+
+        _, saved = _http_json(url, method="PUT", body={
+            "zotero_web": {"library_type": "user", "enabled": False},
+            "values": {"ZOTERO_ID": "456", "ZOTERO_KEY": "test-zotero-key"},
+        })
+        assert saved["zotero_web"] == {"library_type": "user", "enabled": False}
+        assert saved["values"]["ZOTERO_ID"]["value"] == "456"
+        assert "test-zotero-key" not in json.dumps(saved)
+        assert "test-zotero-key" not in config_path.read_text(encoding="utf-8")
+        assert "ZOTERO_ID" not in os.environ and "ZOTERO_KEY" not in os.environ
+        cfg = load_config(config_path, check=False)["zotero"]
+        assert (cfg["library_type"], cfg["library_id"], cfg["api_key"]) == ("user", "456", "test-zotero-key")
+        assert cfg["manifest_path"] == "data/local.json"
+
+        before_config = config_path.read_bytes()
+        before_env = (tmp_path / ".env").read_bytes()
+        with pytest.raises(HTTPError) as failure:
+            _http_json(url, method="PUT", body={
+                "zotero_web": {"library_type": "group"},
+                "values": {"ZOTERO_ID": "789", "ZOTERO_KEY": "invalid\nkey"},
+            })
+        assert failure.value.code == 400
+        assert config_path.read_bytes() == before_config
+        assert (tmp_path / ".env").read_bytes() == before_env
+    finally:
+        server.shutdown()
+        server.server_close()
+        server.app.close()
+
+
 def test_init_workspace_and_config_example_validates(tmp_path):
     repo_root = Path(__file__).resolve().parents[1]
     # Validate shipped config.example.yaml directly

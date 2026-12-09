@@ -527,6 +527,13 @@ assert.match(textOf(seedToggle), /展开全部 16 条/);
 seedToggle.click();
 assert.ok(textOf(root).includes('ZPOS-16'));
 assert.equal(globalThis.document.getElementById('zotero-seeds-toggle-t1-pos').getAttribute('aria-expanded'), 'true');
+
+state.configSubtab = 'sources';
+state.configDraft.sources.journals = {{ issns: {{ '期刊别名': '0968090x' }} }};
+renderConfigView(root, ctx);
+const presetButtons = walk(root).filter((n) => n.tagName === 'BUTTON').map(textOf);
+assert.ok(presetButtons.some((text) => text.includes('Journal of Field Robotics')));
+assert.ok(!presetButtons.some((text) => text.includes('Transportation Research Part C')));
 """
     res = subprocess.run(
         [node, "--input-type=module", "-e", script],
@@ -672,7 +679,6 @@ const dlState = {{
   loading: {{}},
   errors: {{}},
   downloadSubtab: 'queue',
-  downloadFilter: 'all',
   jobsLimit: 20,
   downloadedFilesLimit: 30,
   expandedJobLogs: new Set(),
@@ -691,8 +697,8 @@ const dlState = {{
     {{ id: 'feedface0001', kind: 'git_pull', status: 'succeeded', created_at: '2026-12-08T00:00:00Z', result: {{ updated: ['a.jsonl', 'b.jsonl', 'c.jsonl', 'd.jsonl'] }} }},
     ...Array.from({{ length: 23 }}, (_, i) => ({{
       id: `job-${{i + 3}}`,
-      kind: 'fetch',
-      status: 'succeeded',
+      kind: i === 0 ? 'pdf_fetch' : 'fetch',
+      status: i === 0 ? 'running' : 'succeeded',
       created_at: `2026-11-${{String(25 - i).padStart(2, '0')}}T00:00:00Z`,
       result: null,
     }})),
@@ -709,6 +715,17 @@ assert.ok(!dlQueueText.includes('#cafebabe9999'));
 assert.match(dlQueueText, /查看检索结果/);
 assert.match(dlQueueText, /查看全部 4 个已更新文件/);
 assert.match(dlQueueText, /已显示 20 \/ 25 条任务/);
+const pickTaskType = (id) => walk(root).find((n) => n.attrs.id === `task-type-${{id}}`).click();
+pickTaskType('other');
+assert.match(textOf(root), /拉取云端数据/);
+assert.doesNotMatch(textOf(root), /PDF 获取/);
+dlState.taskStatus = 'active';
+renderDownloadsView(root, dlCtx);
+assert.match(textOf(root), /没有符合筛选条件的任务/);
+pickTaskType('pdf');
+assert.match(textOf(root), /PDF 获取/);
+assert.doesNotMatch(textOf(root), /拉取云端数据/);
+assert.match(textOf(root), /1 条/);
 
 dlState.downloadSubtab = 'files';
 renderDownloadsView(root, dlCtx);

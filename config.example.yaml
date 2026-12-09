@@ -121,6 +121,7 @@ pdf:
 
 zotero:
   enabled: false            # Zotero Web API
+  library_type: user        # user 为个人库，group 为群组库
   manifest_path: data/zotero_manifest.json
   manifest:
     enabled: true           # 使用本地同步生成的清单

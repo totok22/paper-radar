@@ -16,8 +16,14 @@ function hasOwn(obj, key) {
 }
 
 // =========================================================================
-// Page 2: 下载管理（通道状态条、批量入队、任务诊断、已下载文件维护）
+// Page 2: PDF downloads and background tasks
 // =========================================================================
+
+const JOBS_PAGE_SIZE = 20;
+
+function isPdfJob(job) {
+  return job.kind === 'fetch' || job.kind === 'pdf_fetch';
+}
 
 async function ensureDownloadStats(ctx, force = false) {
   const { state, actions } = ctx;
@@ -84,14 +90,15 @@ export function renderDownloadsView(root, ctx) {
   const stats = state.downloadStats || {};
   const providers = Array.isArray(stats.providers) ? stats.providers : [];
   const files = Array.isArray(stats.files) ? stats.files : [];
-  const downloadedKeys = collectDownloadedKeys(jobs, files);
+  const downloadedKeys = collectDownloadedKeys(jobs.filter(isPdfJob), files);
 
   const subtab = state.downloadSubtab === 'files' ? 'files' : 'queue';
-  const filterMode = state.downloadFilter || 'all';
+  const taskType = state.taskType || 'all';
+  const taskStatus = state.taskStatus || 'all';
   const filteredJobs = jobs.filter((j) => {
-    if (filterMode === 'fetch' && !['fetch', 'pdf_fetch'].includes(j.kind)) return false;
-    if (filterMode === 'active' && !isJobActive(j)) return false;
-    if (filterMode === 'attention') {
+    if (taskType !== 'all' && isPdfJob(j) !== (taskType === 'pdf')) return false;
+    if (taskStatus === 'active' && !isJobActive(j)) return false;
+    if (taskStatus === 'attention') {
       const st = String(j.status || '').toLowerCase();
       const hasAttentionItem = extractResultItems(j.result).some((it) =>
         ['carsi_waiting_user', 'no_authorized_pdf_found', 'failed', 'error'].includes(String(it?.status || '').toLowerCase()),
@@ -102,16 +109,16 @@ export function renderDownloadsView(root, ctx) {
   });
 
   // Top action toolbar (no duplicate H1)
-  const filesTabLabel = `已下载文件 (${files.length}${stats.total_bytes != null ? ` · ${formatBytes(stats.total_bytes)}` : ''})`;
+  const filesTabLabel = `已下载 PDF (${files.length}${stats.total_bytes != null ? ` · ${formatBytes(stats.total_bytes)}` : ''})`;
   const toolbar = el('div', { class: 'view-toolbar' },
-    el('div', { class: 'config-subtabs', role: 'tablist', 'aria-label': '下载视图' },
+    el('div', { class: 'config-subtabs', role: 'tablist', 'aria-label': '下载与任务视图' },
       el('button', {
         type: 'button',
         role: 'tab',
         'aria-selected': subtab === 'queue' ? 'true' : 'false',
         class: `subtab-btn${subtab === 'queue' ? ' is-active' : ''}`,
         onclick: () => { state.downloadSubtab = 'queue'; actions.rerender(); },
-      }, `任务队列 (${jobs.length})`),
+      }, `任务记录 (${jobs.length})`),
       el('button', {
         type: 'button',
         role: 'tab',
@@ -174,7 +181,7 @@ export function renderDownloadsView(root, ctx) {
   const providerStrip = providers.length > 0
     ? el('section', { class: 'panel', style: { padding: '10px 15px' } },
         el('div', { class: 'status-strip' },
-          el('span', { class: 'field-label', style: { marginRight: '4px' } }, '下载通道'),
+          el('span', { class: 'field-label', style: { marginRight: '4px' } }, 'PDF 下载通道'),
           providers.map((p) => {
             const isOptional = p.id === 'nature_downloader';
             const dotCls = p.available ? 'dot-ok' : (isOptional ? 'dot-muted' : 'dot-warn');
@@ -200,7 +207,7 @@ export function renderDownloadsView(root, ctx) {
   const targetDraft = state.downloadTargetsDraft || '';
   const submitBox = el('section', { class: 'panel' },
     el('div', { class: 'panel-head', style: { marginBottom: '8px' } },
-      el('h2', { class: 'panel-title' }, '添加下载任务'),
+      el('h2', { class: 'panel-title' }, '添加 PDF 下载'),
       el('div', { class: 'paper-actions-group' },
         el('button', {
           type: 'button',
@@ -227,9 +234,8 @@ export function renderDownloadsView(root, ctx) {
               const newJobs = Array.isArray(res.jobs) ? res.jobs : (res.id ? [res] : []);
               actions.trackJobs(newJobs);
               state.downloadTargetsDraft = '';
-              state.downloadSubtab = 'queue';
+              actions.showTaskHistory('pdf');
               actions.toast(`已入队 ${lines.length} 条下载目标`, 'ok');
-              await actions.loadJobs(true, true);
             } catch (err) {
               actions.toast(`提交下载失败：${err.message}`, 'err');
             }
@@ -252,30 +258,46 @@ export function renderDownloadsView(root, ctx) {
   if (subtab === 'files') {
     mainPanel = renderDownloadedFilesPanel(files, stats, ctx);
   } else {
-    const filterTabs = [
-      ['all', '全部'],
-      ['fetch', '仅 PDF'],
-      ['active', '进行中'],
-      ['attention', '待认证 / 失败'],
+    const taskTypes = [
+      ['all', '全部任务'],
+      ['pdf', 'PDF 下载'],
+      ['other', '其他任务'],
     ];
 
-    const JOBS_PAGE_SIZE = 20;
     const jobsLimit = Math.max(JOBS_PAGE_SIZE, Number(state.jobsLimit) || JOBS_PAGE_SIZE);
     const visibleJobs = filteredJobs.slice(0, jobsLimit);
     const hasMoreJobs = filteredJobs.length > jobsLimit;
 
     mainPanel = el('section', { class: 'panel' },
       el('div', { class: 'panel-head' },
-        el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-          el('h2', { class: 'panel-title' }, '任务记录'),
+        el('div', { class: 'view-toolbar-left' },
+          el('h2', { class: 'panel-title' }, '后台任务记录'),
           el('span', { class: 'meta-muted num' }, `${filteredJobs.length} 条`),
         ),
-        el('div', { class: 'segmented', role: 'group', 'aria-label': '任务筛选' },
-          filterTabs.map(([id, label]) => el('button', {
-            type: 'button',
-            class: `segmented-btn${filterMode === id ? ' is-active' : ''}`,
-            onclick: () => { state.downloadFilter = id; state.jobsLimit = JOBS_PAGE_SIZE; actions.rerender(); },
-          }, label)),
+        el('div', { class: 'view-actions task-history-filters' },
+          el('div', { class: 'segmented', role: 'group', 'aria-label': '任务类型' },
+            taskTypes.map(([id, label]) => el('button', {
+              id: `task-type-${id}`,
+              type: 'button',
+              class: `segmented-btn${taskType === id ? ' is-active' : ''}`,
+              'aria-pressed': String(taskType === id),
+              onclick: () => { state.taskType = id; state.jobsLimit = JOBS_PAGE_SIZE; actions.rerender(); },
+            }, label)),
+          ),
+          el('select', {
+            id: 'task-status-filter',
+            class: 'select select-sm',
+            'aria-label': '任务状态',
+            value: taskStatus,
+            onchange: (e) => {
+              state.taskStatus = e.target.value;
+              state.jobsLimit = JOBS_PAGE_SIZE;
+              actions.rerender();
+            },
+          },
+          el('option', { value: 'all' }, '全部状态'),
+          el('option', { value: 'active' }, '进行中'),
+          el('option', { value: 'attention' }, '待认证 / 失败')),
         ),
       ),
       state.errors.jobs ? el('div', { class: 'banner banner-err' },
@@ -284,8 +306,7 @@ export function renderDownloadsView(root, ctx) {
       ) : null,
       filteredJobs.length === 0
         ? el('div', { class: 'empty-state' },
-            el('h3', null, '暂无任务记录'),
-            el('p', null, '可在上方输入 DOI / arXiv ID，或从收件箱提交 PDF 下载。'),
+            el('h3', null, jobs.length ? '没有符合筛选条件的任务' : '暂无后台任务记录'),
           )
         : el('div', null,
             el('div', null, visibleJobs.map((job) => renderJobRow(job, ctx))),

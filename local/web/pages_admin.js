@@ -246,7 +246,9 @@ async function handleSaveConfig(ctx) {
   state.configBusy = true;
   actions.rerender();
   try {
-    const res = await api.putConfig(state.configDraft, state.configRevision);
+    const changes = { ...state.configDraft };
+    delete changes.zotero;
+    const res = await api.putConfig(changes, state.configRevision);
     if (res && res.config) {
       state.configBase = deepClone(res.config);
       state.configDraft = deepClone(res.config);
@@ -1266,7 +1268,7 @@ function renderReviewWritingSettings(draft, markDirty) {
         el('p', { class: 'panel-desc' }, '用于本工作空间后续的大模型精审。关注点和偏好可留空。'),
       ),
     ),
-    el('div', { class: 'grid-3' },
+    el('div', { class: 'grid-3 panel-form-grid' },
       el('div', { class: 'field' },
         el('label', { class: 'field-label', for: 'review-writing-length' }, '摘要长度'),
         el('select', {
@@ -1298,14 +1300,16 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
   const feeds = rss.feeds;
   const ranking = draft.ranking;
 
-  const missingPresets = PRESET_JOURNALS.filter((p) => !Object.prototype.hasOwnProperty.call(issns, p.name));
+  const normalizeIssn = (value) => String(value ?? '').trim().replace('-', '').toUpperCase();
+  const configuredIssns = new Set(Object.values(issns).map(normalizeIssn));
+  const missingPresets = PRESET_JOURNALS.filter((p) => !configuredIssns.has(normalizeIssn(p.issn)));
 
-  return el('div', null,
+  return el('div', { class: 'panel-stack' },
     renderReviewWritingSettings(draft, markDirty),
     // 1. General search sources grid
-    el('div', { class: 'grid-2', style: { marginBottom: '16px' } },
+    el('div', { class: 'grid-2 panel-grid' },
       // arXiv
-      el('section', { class: 'panel', style: { marginTop: '0' } },
+      el('section', { class: 'panel' },
         el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
           el('h2', { class: 'panel-title' }, 'arXiv (sources.arxiv)'),
           el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' } },
@@ -1363,7 +1367,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
       ),
 
       // OpenAlex
-      el('section', { class: 'panel', style: { marginTop: '0' } },
+      el('section', { class: 'panel' },
         el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
           el('h2', { class: 'panel-title' }, 'OpenAlex (sources.openalex)'),
           el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' } },
@@ -1402,7 +1406,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
       ),
 
       // Semantic Scholar
-      el('section', { class: 'panel', style: { marginTop: '0' } },
+      el('section', { class: 'panel' },
         el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
           el('h2', { class: 'panel-title' }, 'Semantic Scholar (sources.semantic_scholar)'),
           el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' } },
@@ -1451,7 +1455,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
       ),
 
       // DeepSeek Web Search
-      el('section', { class: 'panel', style: { marginTop: '0' } },
+      el('section', { class: 'panel' },
         el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
           el('h2', { class: 'panel-title' }, 'DeepSeek 网页检索 (deepseek_search)'),
           el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' } },
@@ -1550,13 +1554,18 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
       ),
 
       missingPresets.length > 0 ? el('div', { style: { marginBottom: '14px', padding: '10px 12px', background: 'var(--surface-subtle)', borderRadius: 'var(--radius-md)' } },
-        el('div', { class: 'field-label', style: { marginBottom: '6px' } }, '快捷添加常用期刊'),
+        el('div', { class: 'field-label', style: { marginBottom: '6px' } }, '快捷添加未订阅期刊'),
         el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
           missingPresets.map((p) => el('button', {
             type: 'button',
             class: 'btn btn-secondary btn-xs',
             onclick: () => {
-              issns[p.name] = p.issn;
+              const name = Object.hasOwn(issns, p.name) ? `${p.name} (${p.issn})` : p.name;
+              if (Object.hasOwn(issns, name)) {
+                actions.toast('期刊名称已存在，请在下方使用其他名称添加', 'warn');
+                return;
+              }
+              issns[name] = p.issn;
               markDirty();
               actions.rerender();
             },
@@ -2398,7 +2407,7 @@ export function renderOpsView(root, ctx) {
             actions.rerender();
           },
         }, opsJobsExpanded ? `收起（保留前 ${OPS_JOBS_PREVIEW} 条） ▴` : `展开更多（共 ${allOpsJobs.length} 条） ▾`) : null,
-        el('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => actions.navigate('downloads') }, '查看全部任务'),
+        el('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => actions.showTaskHistory() }, '查看全部任务'),
       ),
     ),
     recentOpsJobs.map((j) => {
@@ -3063,6 +3072,9 @@ function renderSecretsEditor(ctx) {
   const vals = data.values || {};
   const ready = data.readiness || {};
   const draft = state.secretsDraft || (state.secretsDraft = {});
+  const zoteroDraft = draft.zoteroWeb || (draft.zoteroWeb = {});
+  const zoteroWeb = { ...data.zotero_web, ...zoteroDraft };
+  const zoteroKeys = ['ZOTERO_ID', 'ZOTERO_KEY'];
   const ghSecrets = Array.isArray(data.github_secrets) ? new Set(data.github_secrets) : null;
   const syncingGh = state.jobs.some((j) => j.kind === 'github_secrets' && isJobActive(j));
 
@@ -3071,20 +3083,28 @@ function renderSecretsEditor(ctx) {
     for (const k of keys) {
       if (draft[k] !== undefined) payload[k] = draft[k];
     }
+    const savesZotero = keys.includes('ZOTERO_ID');
     state.secretsSaving = true;
     actions.rerender();
     try {
-      const updated = await api.saveSecrets(payload, []);
+      const updated = await api.saveSecrets(payload, [], savesZotero ? zoteroDraft : undefined);
+      if (state.secretsDraft !== draft) return;
       state.secrets = { ...state.secrets, ...updated, github_secrets: data.github_secrets, github_repository: data.github_repository };
       for (const k of keys) {
-        if (vals[k]?.secret) delete draft[k];
+        if (k === 'ZOTERO_ID' || vals[k]?.secret) delete draft[k];
+      }
+      if (savesZotero && Object.keys(zoteroDraft).length) {
+        delete draft.zoteroWeb;
+        actions.loadConfig();
       }
       actions.toast(successMsg, 'ok');
     } catch (err) {
-      actions.toast(`保存失败：${err.message}`, 'err');
+      if (state.secretsDraft === draft) actions.toast(`保存失败：${err.message}`, 'err');
     } finally {
-      state.secretsSaving = false;
-      actions.rerender();
+      if (state.secretsDraft === draft) {
+        state.secretsSaving = false;
+        actions.rerender();
+      }
     }
   };
 
@@ -3105,7 +3125,10 @@ function renderSecretsEditor(ctx) {
     }
   };
 
-  const renderField = ({ key, label, placeholder, hint, type, options }) => {
+  const renderField = ({
+    key, label, placeholder, hint, type, options, selectValue, onSelect, inputmode, disabled,
+    clearable = true, statusBelow = false,
+  }) => {
     const info = vals[key] || {};
     const isSecret = Boolean(info.secret);
     const inGh = ghSecrets ? ghSecrets.has(key) : null;
@@ -3117,14 +3140,27 @@ function renderSecretsEditor(ctx) {
     const ghBadge = inGh === true
       ? el('span', { class: 'badge badge-accent', title: '已在 GitHub Actions Secrets 中配置' }, '云端已配置')
       : null;
+    const clearButton = isSecret && info.configured && clearable ? el('button', {
+      type: 'button',
+      class: 'btn btn-ghost btn-xs',
+      disabled: state.secretsSaving,
+      onclick: () => clearKey(key, label),
+    }, '清除') : null;
+    const status = statusBadge || ghBadge || clearButton
+      ? el('div', { class: 'secret-badges' }, statusBadge, ghBadge, clearButton)
+      : null;
 
     let control;
     if (options) {
       control = el('select', {
         id: `sec-${key}`,
         class: 'select',
-        value: draft[key] ?? info.value ?? info.default ?? '',
-        onchange: (e) => { draft[key] = e.target.value; },
+        value: selectValue ?? draft[key] ?? info.value ?? info.default ?? '',
+        disabled,
+        onchange: (e) => {
+          if (onSelect) onSelect(e.target.value);
+          else draft[key] = e.target.value;
+        },
       }, options.map(([v, txt]) => el('option', { value: v }, txt)));
     } else {
       control = el('input', {
@@ -3132,6 +3168,9 @@ function renderSecretsEditor(ctx) {
         type: type || (isSecret ? 'password' : 'text'),
         class: 'input mono',
         autocomplete: 'off',
+        inputmode,
+        disabled,
+        'aria-describedby': hint ? `sec-${key}-hint` : null,
         value: isSecret ? (draft[key] || '') : (draft[key] ?? info.value ?? ''),
         placeholder: isSecret && info.configured ? '已保存（留空保持不变，输入则覆盖）' : (placeholder || ''),
         oninput: (e) => { draft[key] = e.target.value; },
@@ -3141,19 +3180,11 @@ function renderSecretsEditor(ctx) {
     return el('div', { class: 'field' },
       el('div', { class: 'secret-label-row' },
         el('label', { class: 'field-label', for: `sec-${key}`, style: { margin: 0 } }, label),
-        el('div', { class: 'secret-badges' },
-          statusBadge,
-          ghBadge,
-          isSecret && info.configured ? el('button', {
-            type: 'button',
-            class: 'btn btn-ghost btn-xs',
-            disabled: state.secretsSaving,
-            onclick: () => clearKey(key, label),
-          }, '清除') : null,
-        ),
+        statusBelow ? null : status,
       ),
       control,
-      hint ? el('span', { class: 'field-hint' }, hint) : null,
+      hint ? el('span', { id: `sec-${key}-hint`, class: 'field-hint' }, hint) : null,
+      statusBelow ? status : null,
     );
   };
 
@@ -3201,7 +3232,7 @@ function renderSecretsEditor(ctx) {
   );
 
   // 2. 飞书自定义机器人 + 高级自建应用折叠
-  const feishuPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
+  const feishuPanel = el('section', { class: 'panel' },
     el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
       el('div', null,
         titleWithIcon('bell', '飞书自定义机器人'),
@@ -3286,7 +3317,7 @@ function renderSecretsEditor(ctx) {
   );
 
   // 3. LLM 大模型
-  const llmPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
+  const llmPanel = el('section', { class: 'panel' },
     el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
       el('div', null,
         titleWithIcon('sparkles', 'LLM 大模型（精审打分与中文摘要）'),
@@ -3350,52 +3381,66 @@ function renderSecretsEditor(ctx) {
   );
 
   // 4. Zotero 云端 Web API
-  const zCfg = state.configDraft?.zotero;
-  const zoteroWebPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
+  const groupLibrary = zoteroWeb.library_type === 'group';
+  const zoteroWebPanel = el('section', { class: 'panel' },
     el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
       el('div', null,
         titleWithIcon('folder', 'Zotero 云端 Web API（可选）'),
-        el('p', { class: 'panel-desc' }, '零安装云端读取 Zotero 文献用于去重与种子；需同时在下方保存密钥并开启 zotero.enabled。'),
+        el('p', { class: 'panel-desc' }, '读取 Zotero 网页文献库，用于去重和提供兴趣种子。仅扫描本机 Zotero 时可跳过此项。'),
       ),
       extLink('https://www.zotero.org/settings/keys/new', '获取 Zotero API Key'),
     ),
-    el('div', { class: 'grid-2' },
+    el('div', { class: 'grid-3 panel-form-grid' },
+      renderField({
+        key: 'ZOTERO_LIBRARY_TYPE',
+        label: '文献库类型',
+        options: [['user', '个人库'], ['group', '群组库']],
+        selectValue: groupLibrary ? 'group' : 'user',
+        disabled: state.secretsSaving,
+        onSelect: (value) => {
+          zoteroDraft.library_type = value;
+          actions.rerender();
+        },
+      }),
       renderField({
         key: 'ZOTERO_ID',
-        label: 'Zotero 用户 / 群组 ID（ZOTERO_ID）',
-        placeholder: '在 zotero.org/settings/keys 查看数字 User ID',
+        label: groupLibrary ? '群组 ID' : '用户 ID',
+        inputmode: 'numeric',
+        disabled: state.secretsSaving,
+        hint: groupLibrary
+          ? ['在 ', extLink('https://www.zotero.org/groups', 'Zotero 群组'), ' 打开群组，复制地址中 /groups/ 后的数字。']
+          : ['在 ', extLink('https://www.zotero.org/settings/keys', 'Zotero API Keys'), ' 页面查看数字用户 ID。'],
       }),
       renderField({
         key: 'ZOTERO_KEY',
-        label: 'Zotero API Key（ZOTERO_KEY）',
-        placeholder: '仅需 Library 只读权限',
+        label: 'Zotero API Key',
+        hint: groupLibrary ? 'API Key 须有目标群组库的读取权限。' : 'API Key 须有个人库的读取权限。',
+        disabled: state.secretsSaving,
+        clearable: vals.ZOTERO_KEY?.source === 'dotenv',
+        statusBelow: true,
       }),
     ),
-    zCfg ? el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', marginTop: '4px' } },
+    el('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', marginTop: '12px' } },
       el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px', cursor: 'pointer' } },
         el('input', {
           type: 'checkbox',
-          checked: Boolean(zCfg.enabled),
-          onchange: async (e) => {
-            zCfg.enabled = e.target.checked;
-            state.configDirty = true;
-            actions.updateNavBadges();
-            actions.rerender();
-          },
+          checked: Boolean(zoteroWeb.enabled),
+          disabled: state.secretsSaving,
+          onchange: (e) => { zoteroDraft.enabled = e.target.checked; },
         }),
-        el('span', null, '启用云端 Zotero Web API (config.zotero.enabled)'),
+        el('span', null, '启用云端 Zotero Web API'),
       ),
-      state.configDirty ? el('button', {
+      el('button', {
         type: 'button',
         class: 'btn btn-secondary btn-xs',
-        disabled: state.configBusy,
-        onclick: () => handleSaveConfig(ctx),
-      }, '保存 zotero.enabled 到 config.yaml') : null,
-    ) : el('p', { class: 'ops-hint', style: { margin: '0' } }, '提示：若仅使用本机 Zotero 客户端扫描，无需填写以上两项。'),
+        disabled: state.secretsSaving,
+        onclick: () => saveGroup(zoteroKeys, 'Zotero 设置已保存到本机'),
+      }, '保存 Zotero 设置'),
+    ),
   );
 
   // 5. 嵌入模型 & 学术数据源 API（可选）
-  const optionalPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
+  const optionalPanel = el('section', { class: 'panel' },
     el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
       el('div', null,
         titleWithIcon('database', '嵌入模型与学术数据源 API（可选）'),
@@ -3422,7 +3467,7 @@ function renderSecretsEditor(ctx) {
   );
 
   // 6. 保存与同步
-  const actionPanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
+  const actionPanel = el('section', { class: 'panel' },
     el('div', { class: 'cloud-head' },
       el('div', null,
         titleWithIcon('cloud', '保存与同步'),
@@ -3445,8 +3490,8 @@ function renderSecretsEditor(ctx) {
           type: 'button',
           class: 'btn btn-primary',
           disabled: state.secretsSaving,
-          onclick: () => saveGroup(allKeys),
-        }, state.secretsSaving ? '保存中…' : '保存全部到本地 .env'),
+          onclick: () => saveGroup(allKeys, '设置已保存到本机'),
+        }, state.secretsSaving ? '保存中…' : '保存全部到本机'),
         el('button', {
           type: 'button',
           class: 'btn btn-secondary',
@@ -3467,7 +3512,7 @@ function renderSecretsEditor(ctx) {
     ),
   );
 
-  return el('div', null, readinessPanel, feishuPanel, llmPanel, zoteroWebPanel, optionalPanel, actionPanel);
+  return el('div', { class: 'panel-stack' }, readinessPanel, feishuPanel, llmPanel, zoteroWebPanel, optionalPanel, actionPanel);
 }
 
 // ---------- Settings Subtab 2: 存储、偏好与维护 ----------
@@ -4079,6 +4124,7 @@ async function reloadAllAfterWorkspaceSwitch(ctx) {
   state.ghAccountDraft = undefined;
   state.secrets = null;
   state.secretsDraft = {};
+  state.secretsSaving = false;
   state.evalCases = null;
   state.interestsProfile = null;
   state.downloadStats = null;

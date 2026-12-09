@@ -1161,7 +1161,7 @@ async function handleAdhocSingleFetch(p, ctx) {
     ctx.actions.toast(
       '已提交下载任务',
       'ok',
-      { label: '查看队列', onClick: () => ctx.actions.navigate('downloads') },
+      { label: '查看下载任务', onClick: () => ctx.actions.showTaskHistory('pdf') },
     );
   } catch (err) {
     ctx.actions.toast(`提交下载任务失败：${err.message}`, 'err');
@@ -1183,7 +1183,7 @@ async function handleAdhocBatchFetch(papers, keys, ctx) {
     ctx.actions.toast(
       `已提交 ${targets.length} 篇下载任务`,
       'ok',
-      { label: '查看队列', onClick: () => ctx.actions.navigate('downloads') },
+      { label: '查看下载任务', onClick: () => ctx.actions.showTaskHistory('pdf') },
     );
   } catch (err) {
     ctx.actions.toast(`批量下载失败：${err.message}`, 'err');

@@ -24,7 +24,7 @@ from croniter import croniter
 
 from paper_radar import update as release_update
 from paper_radar.adhoc import normalize_adhoc_params, run_adhoc_search
-from paper_radar.config import load_config
+from paper_radar.config import ZOTERO_ENV_FIELDS, load_config
 from paper_radar.git_state import GitError, GitState, proxy_setting
 from paper_radar.institution import access_buttons
 from paper_radar.interests.base import topic_profile_summary
@@ -42,7 +42,7 @@ from .fetch_pdf import Fetcher, from_history, resolve_target
 from .jobs import ACTIVE, Jobs
 from .github_ci import GitHubCI, list_gh_accounts
 from .installer import finish_code_update
-from .secrets_store import SPEC_BY_KEY, SecretsStore, environment_readiness
+from .secrets_store import SPEC_BY_KEY, SecretsStore, environment_readiness, mask_value
 from .workspaces import WorkspaceRegistry
 
 HOST, PORT = "127.0.0.1", 8765
@@ -208,6 +208,19 @@ class Console:
 
     def secrets_status(self, *, include_github=True, force_github=False):
         data = self.secrets.status()
+        zotero = self.config()["zotero"]
+        data["zotero_web"] = {
+            "enabled": bool(zotero.get("enabled")),
+            "library_type": "group" if zotero.get("library_type") in ("group", "groups") else "user",
+        }
+        for name, field in ZOTERO_ENV_FIELDS.items():
+            info = data["values"][name]
+            if not info["configured"] and (legacy := zotero[field]):
+                info.update(configured=True, source="yaml")
+                if info["secret"]:
+                    info["preview"] = mask_value(str(legacy))
+                else:
+                    info["value"] = str(legacy)
         readiness = environment_readiness(self.root, self.secrets, self.git, check_gh_auth=False)
         data["readiness"] = readiness
         data["github_secrets"] = None
@@ -259,7 +272,19 @@ class Console:
     def save_secrets(self, body):
         values = body.get("values") if isinstance(body.get("values"), dict) else {}
         clear = body.get("clear") if isinstance(body.get("clear"), list) else []
-        self.secrets.save(values, clear)
+        zotero = body.get("zotero_web", {})
+        if not isinstance(zotero, dict) or set(zotero) - {"enabled", "library_type"}:
+            raise ConfigError("Zotero 文献库设置格式无效")
+        if "enabled" in zotero and not isinstance(zotero["enabled"], bool):
+            raise ConfigError("Zotero 启用状态须为布尔值")
+        if "library_type" in zotero and zotero["library_type"] not in ("user", "group"):
+            raise ConfigError("Zotero 文献库类型须为个人库或群组库")
+        if "zotero_web" in body and (library_id := values.get("ZOTERO_ID")) is not None:
+            if not isinstance(library_id, str) or not re.fullmatch(r"[0-9]*", library_id.strip()):
+                raise ConfigError("Zotero 文献库 ID 须为数字")
+        with self.editor.edit_zotero_web(zotero):
+            if values or clear:
+                self.secrets.save(values, clear)
         return self.secrets_status(include_github=False)
 
     def test_feishu(self, body):
@@ -330,7 +355,7 @@ class Console:
         return closing(Store(self.root / cfg.get("state_db", DEFAULT_STATE_DB)))
 
     def config(self):
-        return load_config(self.config_path, check=False)
+        return load_config(self.config_path, check=False, prefer_zotero_dotenv=True)
 
     def options(self):
         return read_state(self.settings)

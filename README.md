@@ -139,6 +139,7 @@ py -3.12 -m local.installer
 
 ## 更多文档
 
+- [设计与工作原理（docs/DESIGN.md）](docs/DESIGN.md)：核心引擎与本机控制台的分工、论文检索与多级排序漏斗、兴趣画像与大模型协作逻辑、去重与 PDF 获取设计。
 - [更新日志](CHANGELOG.md)。了解新增功能、界面变化与升级注意事项。
 - [本机控制台使用手册（docs/LOCAL_CONSOLE.md）](docs/LOCAL_CONSOLE.md)：三端自启脚本、各页面详细操作、操作语义表、下载通道、多工作空间与常见排查。
 - [开发与维护文档（docs/DEVELOPMENT.md）](docs/DEVELOPMENT.md)：仓库结构、CLI 命令行参数、状态文件与并发合并机制、GitHub 工作流与 `pytest` 测试说明。

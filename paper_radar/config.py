@@ -8,6 +8,8 @@ import yaml
 from .config_schema import normalize_config
 from .validate import validate_config
 
+ZOTERO_ENV_FIELDS = {"ZOTERO_ID": "library_id", "ZOTERO_KEY": "api_key"}
+
 
 def parse_dotenv(path: str | Path) -> dict[str, str]:
     """Parse a simple KEY=VALUE .env file without external dependencies."""
@@ -37,7 +39,7 @@ def parse_dotenv(path: str | Path) -> dict[str, str]:
     return values
 
 
-def load_config(path: str | Path, *, check: bool = True) -> dict:
+def load_config(path: str | Path, *, check: bool = True, prefer_zotero_dotenv: bool = False) -> dict:
     config_path = Path(path)
     with open(config_path, encoding="utf-8") as f:
         cfg = normalize_config(yaml.safe_load(f) or {})
@@ -81,8 +83,9 @@ def load_config(path: str | Path, *, check: bool = True) -> dict:
     pdf["email"] = env("UNPAYWALL_EMAIL") or pdf.get("email") or oa.get("email") or ""
     pdf["core_api_key"] = env("CORE_API_KEY") or pdf.get("core_api_key") or ""
     z = cfg.setdefault("zotero", {})
-    z["library_id"] = env("ZOTERO_ID") or z.get("library_id") or ""
-    z["api_key"] = env("ZOTERO_KEY") or z.get("api_key") or ""
+    for name, field in ZOTERO_ENV_FIELDS.items():
+        local_value = dotenv.get(name) if prefer_zotero_dotenv else None
+        z[field] = local_value or env(name) or z.get(field) or ""
     if check:
         cfg["_warnings"] = validate_config(cfg)
     return cfg

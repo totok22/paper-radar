@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from paper_radar.config import parse_dotenv
+from paper_radar.config import ZOTERO_ENV_FIELDS, parse_dotenv
 from paper_radar.push import feishu as feishu_push
 
 SECRET_SPECS = [
@@ -206,10 +206,11 @@ class SecretsStore:
         content = "\n".join(out_lines).rstrip() + "\n"
         _write_dotenv_atomic(self.dotenv_path, content)
 
-        # Keep current process environment aligned so local runs see changes immediately.
+        # Zotero credentials are read from the active workspace on each run.
         for key, val in cleaned.items():
-            os.environ[key] = val
-        for key in clear_set:
+            if key not in ZOTERO_ENV_FIELDS:
+                os.environ[key] = val
+        for key in clear_set - ZOTERO_ENV_FIELDS.keys():
             os.environ.pop(key, None)
         return self.status()
 

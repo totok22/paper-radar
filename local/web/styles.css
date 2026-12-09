@@ -796,6 +796,15 @@ button {
   flex-wrap: wrap;
 }
 
+.task-history-filters {
+  gap: 8px;
+}
+
+.task-history-filters .select {
+  width: auto;
+  height: 31px;
+}
+
 /* ---------- Banners, Badges & Tags ---------- */
 .banner {
   display: flex;
@@ -1874,6 +1883,25 @@ button {
   margin-top: 12px;
 }
 
+.panel-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.panel-stack > .panel + .panel,
+.panel-grid > .panel + .panel {
+  margin-top: 0;
+}
+
+.panel-grid .grid-3 {
+  align-items: end;
+}
+
+.panel-form-grid > .field {
+  margin-bottom: 0;
+}
+
 .panel-head {
   display: flex;
   align-items: center;
@@ -2762,6 +2790,19 @@ button {
   .subscore-strip {
     display: none;
   }
+}
+
+@media (max-width: 420px) {
+  .topbar-inner { gap: 6px; }
+  .topbar-actions { gap: 4px; }
+  .topbar-actions .btn { padding-inline: 6px; }
+  .topbar-actions .sync-short { display: none; }
+  .task-history-filters { gap: 6px; }
+  .task-history-filters .segmented-btn { padding-inline: 7px; }
+}
+
+@media (min-width: 641px) {
+  .topbar-title { flex-shrink: 0; }
 }
 
 ::view-transition-old(root),

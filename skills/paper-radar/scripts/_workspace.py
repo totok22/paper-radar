@@ -24,6 +24,8 @@ def context(path):
 
 def rows(path):
     data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, dict) and isinstance(data.get("papers"), list):
+        data = data["papers"]
     if not isinstance(data, list) or any(not isinstance(r, (dict, str)) for r in data):
         raise SystemExit("输入须为论文条目数组")
     return data

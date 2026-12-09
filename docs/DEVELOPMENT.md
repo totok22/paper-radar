@@ -55,7 +55,7 @@
 ├── .github/
 │   ├── workflows/               # daily.yml / radar-reusable.yml / feedback.yml / init.yml / ci.yml
 │   └── scripts/commit-state.sh  # 仅提交指定状态文件与报告的并发合并提交脚本
-├── skills/paper-radar/          # Agent Skill（引文滚雪球、Zotero 排除表、批量下载、文献核验）
+├── skills/paper-radar/          # Agent Skill（主动检索、引文滚雪球、Zotero 排除表、批量下载、文献核验）
 ├── tests/                       # 离线 pytest 单元测试套件
 ├── config.example.yaml          # 通用配置模板
 └── .env.example                 # 环境变量模板

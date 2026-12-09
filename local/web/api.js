@@ -213,9 +213,9 @@ export const api = {
   getSecrets: (cloud = true, refresh = false) => requestJson(
     `/api/secrets?cloud=${cloud ? '1' : '0'}${refresh ? '&refresh=1' : ''}`,
   ),
-  saveSecrets: (values, clear = []) => requestJson('/api/secrets', {
+  saveSecrets: (values, clear = [], zoteroWeb) => requestJson('/api/secrets', {
     method: 'PUT',
-    body: JSON.stringify({ values, clear }),
+    body: JSON.stringify({ values, clear, zotero_web: zoteroWeb }),
   }),
   testFeishu: (webhook = '', secret = '') => requestJson('/api/secrets/test-feishu', {
     method: 'POST',

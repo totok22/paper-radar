@@ -13,7 +13,7 @@ const UPDATE_CHECK_INTERVAL = 12 * 60 * 60 * 1000;
 const TAB_LABELS = {
   papers: '论文收件箱',
   adhoc: '主动检索',
-  downloads: '下载管理',
+  downloads: '下载与任务',
   watchlist: '追踪清单',
   config: '研究方向',
   zotero: 'Zotero',
@@ -185,7 +185,8 @@ const state = {
 
   // Interest / Downloads / Maintenance / Ops state
   interestsProfile: null,
-  downloadFilter: 'all',
+  taskType: 'all',
+  taskStatus: 'all',
   downloadSubtab: 'queue',
   jobsLimit: 20,
   downloadedFilesLimit: 30,
@@ -880,6 +881,7 @@ function resetWorkspaceScopedState() {
   state.ghAccountDraft = undefined;
   state.secrets = null;
   state.secretsDraft = {};
+  state.secretsSaving = false;
   state.evalCases = null;
   state.interestsProfile = null;
   state.downloadStats = null;
@@ -1265,7 +1267,7 @@ async function loadSecrets(silent = false, refreshCloud = false) {
     state.errors.secrets = null;
     const vals = data.values || {};
     for (const [k, info] of Object.entries(vals)) {
-      if (!info.secret && state.secretsDraft[k] === undefined) {
+      if (k !== 'ZOTERO_ID' && !info.secret && state.secretsDraft[k] === undefined) {
         state.secretsDraft[k] = info.value || '';
       }
     }
@@ -1572,7 +1574,7 @@ function handleJobTransitions(latestJobs) {
     }
     const item = job.kind === 'fetch' ? job.result?.items?.[0] : null;
     if (item?.status === 'carsi_waiting_user') {
-      toast('需要校园网认证，登录后可在下载管理重试', 'warn');
+      toast('需要校园网认证，登录后可在「下载与任务」重试', 'warn');
     } else if (item?.status === 'no_authorized_pdf_found') {
       toast('未找到可下载的全文', 'warn');
     } else if (job.kind === 'github_ci' && ok && job.result?.submitted) {
@@ -1781,6 +1783,14 @@ async function gitSync() {
 
 // ---------- Router & Init ----------
 
+function showTaskHistory(type = 'all') {
+  state.downloadSubtab = 'queue';
+  state.taskType = type;
+  state.taskStatus = 'all';
+  state.jobsLimit = 20;
+  navigate('downloads');
+}
+
 function navigate(tab, updateHash = true) {
   const next = VALID_TABS.has(tab) ? tab : 'papers';
   state.tab = next;
@@ -1831,6 +1841,7 @@ function navigate(tab, updateHash = true) {
 }
 
 const actions = {
+  showTaskHistory,
   rerender,
   navigate,
   toast,
@@ -1964,7 +1975,7 @@ function bindGlobalEvents() {
     setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
   });
 
-  btnGlobalJobs.addEventListener('click', () => navigate('downloads'));
+  btnGlobalJobs.addEventListener('click', () => showTaskHistory());
   btnGlobalPull.addEventListener('click', () => gitPull(false));
   btnGlobalSync.addEventListener('click', () => gitSync());
 

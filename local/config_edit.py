@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 from collections.abc import Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 from ruamel.yaml import YAML
@@ -126,6 +127,26 @@ class ConfigEditor:
     def get(self):
         cfg, revision = self.load()
         return {"config": self.public(cfg), "revision": revision}
+
+    @contextmanager
+    def edit_zotero_web(self, changes):
+        """Serialize credential writes and roll back settings if saving .env fails."""
+        with file_lock(self.lock_path):
+            original = None
+            if changes:
+                raw = self.path.read_text(encoding="utf-8")
+                cfg = self.yaml().load(raw)
+                existing = cfg.get("zotero") or {}
+                if any(existing.get(key) != value for key, value in changes.items()):
+                    self._apply_sections(cfg, {"zotero": changes})
+                    atomic_write(self.path, self._dump(cfg))
+                    original = raw
+            try:
+                yield
+            except (OSError, ValueError):
+                if original is not None:
+                    atomic_write(self.path, original)
+                raise
 
     def _dump(self, value):
         stream = io.StringIO()

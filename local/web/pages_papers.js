@@ -1413,7 +1413,7 @@ async function handleBatchFetch(keys, ctx) {
         ? `已提交前 ${targets.length} 篇下载任务，共有 ${unique.length} 篇待下载`
         : `已提交 ${targets.length} 篇下载任务`,
       'ok',
-      { label: '查看队列', onClick: () => ctx.actions.navigate('downloads') },
+      { label: '查看下载任务', onClick: () => ctx.actions.showTaskHistory('pdf') },
     );
   } catch (err) {
     ctx.actions.toast(`提交下载任务失败：${err.message}`, 'err');

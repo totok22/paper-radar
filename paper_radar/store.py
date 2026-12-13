@@ -130,7 +130,7 @@ class Store:
                 "delivery": delivery, "inbox_state": "active", "dedup_cleared": False,
                 "state_updated_at": at,
                 "payload": {
-                    "llm": p.llm, "signals": p.signals, "pdf_url": p.pdf_link,
+                    "sources": p.sources, "llm": p.llm, "signals": p.signals, "pdf_url": p.pdf_link,
                     "code_url": p.code_url, "direction_topic": p.best_topic,
                     "publisher_url": p.signals.get("publisher_url") or p.url or p.link,
                     "access_buttons": p.signals.get("access", []),

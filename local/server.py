@@ -28,6 +28,7 @@ from paper_radar.config import ZOTERO_ENV_FIELDS, load_config
 from paper_radar.git_state import GitError, GitState, proxy_setting
 from paper_radar.institution import access_buttons
 from paper_radar.interests.base import topic_profile_summary
+from paper_radar.source_checks import probe
 from paper_radar.sources.citations import refresh, watch_entries
 from paper_radar.state import atomic_write, file_lock, format_state, is_deleted_paper, read_state
 from paper_radar.store import DEFAULT_STATE_DB, INBOX_STATES, Store, now
@@ -269,6 +270,28 @@ class Console:
             data["github_checked"] = True
         return data
 
+    def _record_changes(self, *, changed=(), cleared=(), completed=None):
+        # Keep only opaque change IDs in the workspace cache. An older job
+        # must not acknowledge edits made while it was running.
+        with file_lock(self.local_lock):
+            opts = self.options()
+            pending = opts.setdefault("pending_sync", {})
+            for key, version in (completed or {}).items():
+                if pending.get(key) == version:
+                    pending.pop(key, None)
+            for key in cleared:
+                pending.pop(key, None)
+            for key in changed:
+                pending[key] = uuid4().hex
+            atomic_write(self.settings, format_state(self.settings.name, opts))
+
+    def save_config(self, body):
+        before = self.config_path.read_bytes()
+        result = self.editor.save(body.get("config"), body.get("revision"))
+        if self.config_path.read_bytes() != before:
+            self._record_changes(changed=["config"])
+        return result
+
     def save_secrets(self, body):
         values = body.get("values") if isinstance(body.get("values"), dict) else {}
         clear = body.get("clear") if isinstance(body.get("clear"), list) else []
@@ -282,9 +305,18 @@ class Console:
         if "zotero_web" in body and (library_id := values.get("ZOTERO_ID")) is not None:
             if not isinstance(library_id, str) or not re.fullmatch(r"[0-9]*", library_id.strip()):
                 raise ConfigError("Zotero 文献库 ID 须为数字")
+        previous = self.secrets.read_dotenv()
+        config_before = self.config_path.read_bytes() if zotero else None
         with self.editor.edit_zotero_web(zotero):
             if values or clear:
                 self.secrets.save(values, clear)
+        current = self.secrets.read_dotenv()
+        edited = {k for k in SPEC_BY_KEY if previous.get(k) != current.get(k)}
+        changed = {k for k in edited if current.get(k)}
+        if zotero and self.config_path.read_bytes() != config_before:
+            changed.add("config")
+        if edited or changed:
+            self._record_changes(changed=changed, cleared=edited - changed)
         return self.secrets_status(include_github=False)
 
     def test_feishu(self, body):
@@ -302,6 +334,7 @@ class Console:
                 raise ConfigError(f"不支持的密钥项：{', '.join(invalid)}")
         else:
             keys = list(SPEC_BY_KEY)
+        pending = self.options().get("pending_sync", {})
         effective = self.secrets.effective_values()
         pairs = {k: effective[k] for k in keys if effective.get(k)}
         if not pairs:
@@ -313,6 +346,7 @@ class Console:
             ci = workspace.github_ci()
             log(f"正在向 {ci.repo} 同步 {len(pairs)} 项 GitHub Actions Secrets")
             result = ci.set_secrets(pairs)
+            workspace._record_changes(completed={k: pending[k] for k in result["synced"] if k in pending})
             log("已同步：" + "、".join(result["synced"]))
             return result
 
@@ -409,7 +443,11 @@ class Console:
         except (OSError, subprocess.SubprocessError, GitError):
             status = {}
         workspace = next((entry for entry in self.workspaces.list() if entry["is_active"]), None)
-        return {**status, **self.running_identity, "last_run": runs[0] if runs else None,
+        pending = opts.get("pending_sync", {})
+        return {**status, **self.running_identity,
+                "config_pending": "config" in pending,
+                "feedback_pending": "feedback" in pending,
+                "secrets_pending": any(k in SPEC_BY_KEY for k in pending), "last_run": runs[0] if runs else None,
                 "manifest_at": read_state(self.data / "zotero_manifest.json").get("generated_at"),
                 "active_jobs": sum(row["status"] in ACTIVE for row in self.jobs.list()),
                 "local_schedule": bool(opts.get("local_schedule")),
@@ -543,11 +581,14 @@ class Console:
             row = self.paper_rows(store, [key])[0]
             store.add_feedback(key, label, row.get("topic", ""), row["title"], row.get("s2_ref"),
                                reason=reason, actor=actor, scope=scope, pushed_at=row.get("pushed_at", ""))
+        if scope == "shared":
+            self._record_changes(changed=["feedback"])
         return {"key": key, "label": label}
 
     def clear_feedback(self, key):
         with self.store() as store:
             store.clear_feedback(key)
+        self._record_changes(changed=["feedback"])
         return {"key": key, "label": 0}
 
     def mark_read(self, body):
@@ -669,6 +710,8 @@ class Console:
             with file_lock(workspace.state_lock):
                 manifest = zotero_sync.sync(cfg, workspace.data / "zotero_manifest.json", options)
             workspace.option("zotero_checked_at", now())
+            if body:
+                workspace._record_changes(changed=["config"])
             return {"records": len(manifest["records"]), "topics": len(manifest["seeds"]),
                     "manifest_at": manifest["generated_at"]}
 
@@ -713,7 +756,9 @@ class Console:
                 if not isinstance(body[key], str) or not body[key].strip():
                     raise ConfigError(f"{key} 须为非空字符串")
                 draft[key] = body[key].strip()
-        return self.editor.add_topic(draft)
+        result = self.editor.add_topic(draft)
+        self._record_changes(changed=["config"])
+        return result
 
     def fetch(self, body):
         keys = _array(body.get("keys", []), "论文 key", maximum=100)
@@ -898,7 +943,10 @@ class Console:
             if not push:
                 return workspace._pull(log, code=body.get("code") is True)
             log("推送配置、反馈、脱敏清单和本地运行状态")
+            pending = workspace.options().get("pending_sync", {})
             result = workspace.git.push("radar: sync local console", data_dir=workspace.data)
+            completed = {"feedback"} if result["skipped"] else {"config", "feedback"}
+            workspace._record_changes(completed={k: pending[k] for k in completed if k in pending})
             with workspace.store() as store:
                 workspace._prune_deleted_papers(store)
             if result["skipped"]:
@@ -1251,7 +1299,7 @@ class Handler(BaseHTTPRequestHandler):
         app = self.app
         if self.command == "PUT":
             if path == "/api/config":
-                self.send_json(app.editor.save(body.get("config"), body.get("revision")))
+                self.send_json(app.save_config(body))
                 return
             if path == "/api/secrets":
                 self.send_json(app.save_secrets(body))
@@ -1277,6 +1325,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/github/proxy": lambda: app.github_proxy(body),
             "/api/update": lambda: app.update_apply(body),
             "/api/update/dependencies": lambda: app.retry_update_dependencies(body),
+            "/api/secrets/probe": lambda: {"message": probe(str(body.get("source")), app.secrets.effective_values())},
             "/api/secrets/test-feishu": lambda: app.test_feishu(body),
             "/api/secrets/sync-github": lambda: app.sync_secrets_github(body),
             "/api/schedule": lambda: app.set_schedule(body.get("enabled")),
@@ -1298,6 +1347,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/watchlist":
             app.editor.watchlist(body)
+            app._record_changes(changed=["config"])
             self.send_json(app.watchlist())
             return
         if path == "/api/export":

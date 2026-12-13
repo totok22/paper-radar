@@ -11,6 +11,7 @@ from __future__ import annotations
 import html
 import logging
 import re
+from datetime import date, timedelta
 from urllib.parse import quote
 
 from ..http import request
@@ -200,7 +201,13 @@ class CrossrefJournalSource(Source):
         issns = self._issns()
         rows = max(1, min(50, int(self.scfg.get("per_query", 15))))
         enrich_limit = max(0, int(self.scfg.get("enrich_limit", 24)))
-        filter_parts = [f"from-pub-date:{self.since.isoformat()}"]
+        days = self.window_days()
+        if self.scfg.get("use_configured_journals") and not self.scfg.get("issns") and issns:
+            journal_cfg = self.cfg["sources"]["journals"]
+            days = max(days, 7, int(journal_cfg.get("lookback_days") or 0),
+                       28 if self.cfg.get("_journal_backfill") else 0)
+        since = date.today() - timedelta(days=days)
+        filter_parts = [f"from-pub-date:{since.isoformat()}"]
         filter_parts.extend(f"issn:{issn}" for issn in issns)
         flt = ",".join(filter_parts)
 
@@ -253,3 +260,35 @@ class CrossrefJournalSource(Source):
             except Exception as exc:  # noqa: BLE001
                 log.info("OpenAlex DOI enrich skipped for %s: %s", paper.doi, exc)
         return out
+
+
+def restore_abstracts(papers: list[Paper], minimum: int, limit: int = 20) -> int:
+    """One bounded Crossref batch, matched strictly by DOI after history dedup."""
+    wanted = {}
+    for paper in sorted(papers, key=lambda p: "journals" not in p.sources):
+        if len(wanted) >= min(limit, 20):
+            break
+        if len(paper.abstract or "") >= minimum or not {"journals", "openalex"}.intersection(paper.sources):
+            continue
+        doi = norm_doi(paper.doi)
+        if doi and doi.startswith("10.") and "," not in doi and len(doi) <= 150:
+            wanted[doi] = paper
+    if not wanted:
+        return 0
+    params = {"filter": ",".join(f"doi:{d}" for d in wanted), "rows": len(wanted), "select": "DOI,abstract"}
+    r = request("GET", API, params=params, timeout=10, retries=1)
+    if r is None or r.status_code != 200:
+        log.warning("Crossref 摘要补全请求失败")
+        return 0
+    restored = 0
+    try:
+        for item in r.json()["message"]["items"]:
+            paper = wanted.get(norm_doi(item.get("DOI")))
+            abstract = strip_jats(item.get("abstract"))
+            if paper and len(abstract) >= minimum and len(paper.abstract or "") < minimum:
+                paper.abstract = abstract
+                paper.abstract_source = "crossref"
+                restored += 1
+    except (ValueError, KeyError, TypeError, AttributeError):
+        log.warning("Crossref 摘要响应异常")
+    return restored

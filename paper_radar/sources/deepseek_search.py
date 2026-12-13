@@ -499,7 +499,7 @@ class DeepSeekSearchSource(Source):
         try:
             r = request(
                 "GET", "https://api.openalex.org/works",
-                params={"search": title, "per-page": 1, **self._mailto()},
+                params={"search": title, "per_page": 1, **self._mailto()},
                 timeout=20, retries=1, backoff=1,
             )
             if r is not None and r.status_code == 200:

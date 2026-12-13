@@ -43,6 +43,11 @@ async function requestJson(url, options = {}) {
       || `HTTP ${res.status}`;
     throw new ApiError(msg, res.status, data);
   }
+  if (url === '/api/feedback' || url.startsWith('/api/feedback/') ||
+      (init.method === 'PUT' && ['/api/config', '/api/secrets'].includes(url)) ||
+      (init.method === 'POST' && (url === '/api/watchlist' || url.endsWith('/save-topic')))) {
+    window.dispatchEvent(new CustomEvent('radar:settings-saved', { detail: url }));
+  }
   return data ?? {};
 }
 
@@ -216,6 +221,9 @@ export const api = {
   saveSecrets: (values, clear = [], zoteroWeb) => requestJson('/api/secrets', {
     method: 'PUT',
     body: JSON.stringify({ values, clear, zotero_web: zoteroWeb }),
+  }),
+  probeSource: (source) => requestJson('/api/secrets/probe', {
+    method: 'POST', body: JSON.stringify({ source }),
   }),
   testFeishu: (webhook = '', secret = '') => requestJson('/api/secrets/test-feishu', {
     method: 'POST',

@@ -6,6 +6,9 @@ kill the run: callers treat a None response as "skip".
 """
 from __future__ import annotations
 
+from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 import random
 import threading
@@ -34,6 +37,19 @@ _MIN_INTERVAL = {
 }
 _lock = threading.Lock()
 _next_ok: dict[str, float] = {}
+
+
+_counts = ContextVar("http_counts", default=None)
+
+
+@contextmanager
+def count_requests():
+    counts = Counter()
+    token = _counts.set(counts)
+    try:
+        yield counts
+    finally:
+        _counts.reset(token)
 
 
 class _Deadline(Exception):
@@ -103,6 +119,8 @@ def request(method: str, url: str, *, retries: int = 3, backoff: float = 3.0, ti
         )
     for i in range(retries):
         _pace(host, pace)
+        if (counts := _counts.get()) is not None:
+            counts[host] += 1
         try:
             r = _with_deadline(
                 lambda: requests.request(method, url, headers=headers, timeout=(10, timeout), **kw),

@@ -10,6 +10,7 @@ from pathlib import Path
 from ruamel.yaml import YAML
 
 from paper_radar.config_schema import normalize_config
+from paper_radar.issn import checked_issn
 from paper_radar.state import atomic_write, file_lock
 from paper_radar.validate import ConfigError, validate_config
 
@@ -39,7 +40,7 @@ SOURCE_FIELDS = {
               "max_results", "lookback_days"),
     "openalex": ("enabled", "per_query", "max_failures", "lookback_days"),
     "crossref": ("enabled", "issns", "use_configured_journals", "per_query", "enrich_limit", "lookback_days"),
-    "journals": ("enabled", "issns", "issn_candidates", "lookback_days", "max_pages", "per_journal"),
+    "journals": ("enabled", "issns", "issn_candidates", "lookback_days", "max_pages", "weekly_backfill", "per_journal"),
     "semantic_scholar": ("enabled", "per_seed_limit", "lookback_days", "min_interval",
                          "max_requests"),
     "deepseek_search": ("enabled", "lookback_days", "queries_per_topic", "max_requests",
@@ -204,6 +205,14 @@ class ConfigEditor:
                 if not isinstance(sources[source], dict):
                     raise ConfigError(f"{source} 必须为映射")
                 current = cfg.setdefault("sources", {}).setdefault(source, {})
+                if source == "journals" and "issns" in sources[source]:
+                    subscriptions = sources[source]["issns"]
+                    if not isinstance(subscriptions, dict):
+                        raise ConfigError("请按期刊名称填写 ISSN")
+                    previous = current.get("issns") or {}
+                    for name, value in subscriptions.items():
+                        if previous.get(name) != value and not checked_issn(value):
+                            raise ConfigError(f"请检查 {name} 的 ISSN 格式和末位校验码")
                 for key in editable:
                     if key in sources[source]:
                         _assign(current, key, sources[source][key])

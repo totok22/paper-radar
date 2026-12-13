@@ -199,6 +199,7 @@ function renderConfigSaveActions(ctx, saveLabel = '保存配置') {
     state.configDirty ? el('button', {
       type: 'button',
       class: 'btn btn-ghost btn-sm',
+      disabled: state.configBusy,
       onclick: () => {
         state.configDraft = deepClone(state.configBase);
         state.configDirty = false;
@@ -241,33 +242,36 @@ async function handleValidateConfig(ctx) {
   }
 }
 
-async function handleSaveConfig(ctx) {
+export async function handleSaveConfig(ctx) {
   const { state, actions } = ctx;
+  if (state.configBusy || !state.configDraft) return;
+  const draft = state.configDraft;
+  const revision = state.configRevision;
   state.configBusy = true;
   actions.rerender();
   try {
-    const changes = { ...state.configDraft };
+    const snapshot = deepClone(draft);
+    const changes = { ...snapshot };
     delete changes.zotero;
-    const res = await api.putConfig(changes, state.configRevision);
-    if (res && res.config) {
-      state.configBase = deepClone(res.config);
-      state.configDraft = deepClone(res.config);
-      state.config = res.config;
-    } else {
-      state.configBase = deepClone(state.configDraft);
-      state.config = deepClone(state.configDraft);
+    const res = await api.putConfig(changes, revision);
+    if (state.configDraft !== draft) return;
+    if (res.revision && res.revision !== revision) {
+      // Older workers serve updated JS immediately but lack persistent sync flags.
+      if (state.overview && Object.hasOwn(state.overview, 'config_pending')) state.overview.config_pending = true;
+      else state.legacyConfigPending = true;
     }
-    if (res && res.revision !== undefined) {
-      state.configRevision = res.revision;
-    }
-    state.configDirty = false;
-    state.configValidation = res && res.warnings ? { warnings: res.warnings } : null;
+    state.config = res.config || snapshot;
+    state.configBase = deepClone(state.config);
+    state.configRevision = res.revision ?? revision;
+    state.configDirty = JSON.stringify(snapshot) !== JSON.stringify(draft);
+    if (!state.configDirty) state.configDraft = deepClone(state.config);
+    state.configValidation = res.warnings ? { warnings: res.warnings } : null;
     actions.updateNavBadges();
-    actions.toast('配置已保存', 'ok');
+    actions.toast(state.configDirty ? '已保存先前的改动，仍有新改动未保存' : '配置已保存到本机', 'ok');
     if (state.interestsProfile) ensureInterestsProfile(ctx, true);
     if (state.downloadStats) ensureSlice(ctx, 'downloadStats', 'loadDownloadStats', () => api.getDownloadStats(), true);
   } catch (err) {
-    actions.toast(`保存配置失败：${err.message}`, 'err');
+    if (state.configDraft === draft) actions.toast(`保存配置失败：${err.message}`, 'err');
   } finally {
     state.configBusy = false;
     actions.rerender();
@@ -1301,8 +1305,32 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
   const ranking = draft.ranking;
 
   const normalizeIssn = (value) => String(value ?? '').trim().replace('-', '').toUpperCase();
-  const configuredIssns = new Set(Object.values(issns).map(normalizeIssn));
-  const missingPresets = PRESET_JOURNALS.filter((p) => !configuredIssns.has(normalizeIssn(p.issn)));
+  const validIssn = (value) => ISSN_RE.test(value) && [...normalizeIssn(value)].reduce(
+    (sum, digit, i) => sum + (digit === 'X' ? 10 : Number(digit)) * (8 - i), 0,
+  ) % 11 === 0;
+  const hasIssn = (code) => Object.values(issns).some(value => normalizeIssn(value) === code);
+  const missingPresets = PRESET_JOURNALS.filter((p) => !hasIssn(normalizeIssn(p.issn)));
+
+  const journalSetting = (title, hint, control) => el('label', { class: 'journal-setting' },
+    el('span', null, el('span', { class: 'field-label' }, title), el('span', { class: 'panel-desc' }, hint)),
+    control,
+  );
+  const journalNumber = (key, title, hint, unit, min, fallback) => journalSetting(title, hint,
+    el('span', { class: 'journal-number' },
+      el('input', {
+        type: 'number', class: 'input input-sm num', min, 'aria-label': title + '（' + unit + '）',
+        value: String(Math.max(min, journals[key] || fallback)),
+        oninput: (e) => { setNumberValue(journals, key, e.target.value, min); markDirty(); },
+        onblur: (e) => { e.target.value = String(Math.max(min, journals[key] || fallback)); },
+      }), unit,
+    ),
+  );
+  const journalOption = (title, hint, checked, change) => journalSetting(title, hint,
+    el('input', {
+      type: 'checkbox', role: 'switch', checked, 'aria-label': title,
+      onchange: (e) => { change(e.target.checked); markDirty(); },
+    }),
+  );
 
   return el('div', { class: 'panel-stack' },
     renderReviewWritingSettings(draft, markDirty),
@@ -1515,46 +1543,71 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
     ),
 
     // 2. Journals (ISSN)
-    el('section', { class: 'panel' },
+    el('section', { class: 'panel journal-panel' },
       el('div', { class: 'panel-head' },
-        el('div', null,
-          el('h2', { class: 'panel-title' }, '期刊订阅 (sources.journals · OpenAlex 按 ISSN)'),
-        ),
-        el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' } },
-          el('input', {
-            type: 'checkbox',
-            checked: journals.enabled !== false,
-            onchange: (e) => { journals.enabled = e.target.checked; markDirty(); },
-          }),
-          '启用期刊源',
+        el('h2', { class: 'panel-title' }, '期刊订阅'),
+        el('label', { class: 'journal-enable' },
+          el('input', { type: 'checkbox', role: 'switch', checked: Boolean(journals.enabled),
+            onchange: (e) => { journals.enabled = e.target.checked; markDirty(); } }),
+          '启用 OpenAlex 期刊检索',
         ),
       ),
-
-      el('div', { class: 'grid-2', style: { marginBottom: '12px' } },
-        el('div', { class: 'field', style: { marginBottom: '0' } },
-          el('label', { class: 'field-label' }, '期刊回溯天数 (lookback_days)'),
-          el('input', {
-            type: 'number',
-            min: '1',
-            class: 'input input-sm num',
-            value: String(journals.lookback_days ?? 10),
-            oninput: (e) => { setNumberValue(journals, 'lookback_days', e.target.value, 1); markDirty(); },
+      el('div', { class: 'journal-options' },
+        journalNumber('lookback_days', '回溯下限', '基础范围更长时自动跟随，最少 7 天。', '天', 7, 7),
+        journalNumber('max_pages', '翻页上限', '每页 100 篇，读完即停。', '页', 1, 10),
+        journalOption('每周补查', '每隔 7 天回看至少 28 天，补查延迟收录的论文。',
+          journals.weekly_backfill ?? (draft.schedule.lookback_mode === 'adaptive'),
+          (checked) => { journals.weekly_backfill = checked; }),
+        journalOption('Crossref 补充检索', '按主题检索，默认限订阅期刊。未选期刊时查全库。',
+          Boolean(draft.sources.crossref?.enabled), (checked) => {
+            const cr = draft.sources.crossref ??= {};
+            cr.enabled = checked;
+            cr.use_configured_journals ??= true;
           }),
-        ),
-        el('div', { class: 'field', style: { marginBottom: '0' } },
-          el('label', { class: 'field-label' }, '最大翻页数 (max_pages)'),
-          el('input', {
-            type: 'number',
-            min: '1',
-            class: 'input input-sm num',
-            value: String(journals.max_pages ?? 3),
-            oninput: (e) => { setNumberValue(journals, 'max_pages', e.target.value, 1); markDirty(); },
-          }),
-        ),
       ),
-
-      missingPresets.length > 0 ? el('div', { style: { marginBottom: '14px', padding: '10px 12px', background: 'var(--surface-subtle)', borderRadius: 'var(--radius-md)' } },
-        el('div', { class: 'field-label', style: { marginBottom: '6px' } }, '快捷添加未订阅期刊'),
+      el('div', { class: 'journal-heading' },
+        el('h3', { class: 'field-label' }, '订阅列表'),
+        el('span', { class: 'meta-muted' }, `${Object.keys(issns).length} 本`),
+      ),
+      el('div', { class: 'journal-entry journal-add' },
+        el('input', {
+          type: 'text',
+          class: 'input input-sm',
+          placeholder: '期刊名称或简称', 'aria-label': '新期刊名称',
+          value: state.newJournalName || '',
+          oninput: (e) => { state.newJournalName = e.target.value; },
+        }),
+        el('input', {
+          type: 'text',
+          class: 'input input-sm mono',
+          placeholder: 'ISSN', 'aria-label': '新期刊 ISSN',
+          value: state.newJournalIssn || '',
+          oninput: (e) => { state.newJournalIssn = e.target.value; },
+        }),
+        el('button', {
+          type: 'button',
+          class: 'btn btn-primary btn-sm',
+          onclick: () => {
+            const n = (state.newJournalName || '').trim();
+            const v = (state.newJournalIssn || '').trim();
+            if (!n || !v) {
+              actions.toast('请填写期刊名称与 ISSN', 'warn');
+              return;
+            }
+            if (!validIssn(v)) return actions.toast('请检查 ISSN 格式和末位校验码', 'warn');
+            const code = normalizeIssn(v);
+            if (Object.hasOwn(issns, n) || hasIssn(code)) return actions.toast('期刊名或 ISSN 已存在', 'warn');
+            issns[n] = code.slice(0, 4) + '-' + code.slice(4);
+            state.newJournalName = '';
+            state.newJournalIssn = '';
+            markDirty();
+            actions.rerender();
+          },
+        }, '添加期刊'),
+      ),
+      missingPresets.length > 0 ? el('details', { class: 'journal-presets', open: state.showJournalPresets,
+        ontoggle: (e) => { state.showJournalPresets = e.target.open; } },
+        el('summary', null, `从常用期刊添加（${missingPresets.length}）`),
         el('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
           missingPresets.map((p) => el('button', {
             type: 'button',
@@ -1575,34 +1628,38 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
 
       Object.entries(issns).map(([jName, jIssn]) => {
         let currentName = jName;
-        const valid = !jIssn || ISSN_RE.test(String(jIssn).trim());
+        const valid = validIssn(String(jIssn).trim());
         const hintEl = el('div', {
           class: 'field-hint',
           style: { color: 'var(--err)', display: valid ? 'none' : 'block' },
-        }, 'ISSN 格式应为 XXXX-XXXX');
+        }, '请检查 ISSN 格式和末位校验码');
         const issnInput = el('input', {
           type: 'text',
           class: 'input input-sm mono',
           style: valid ? null : { borderColor: 'var(--err)' },
-          value: String(jIssn || ''),
+          value: String(jIssn || ''), 'aria-label': jName + ' ISSN',
           placeholder: '1524-9050',
           oninput: (e) => {
             const val = e.target.value.trim();
             issns[currentName] = val;
-            const ok = !val || ISSN_RE.test(val);
+            const ok = validIssn(val);
             issnInput.style.borderColor = ok ? '' : 'var(--err)';
             hintEl.style.display = ok ? 'none' : 'block';
             markDirty();
           },
         });
-        return el('div', { class: 'kv-row' },
+        return el('div', { class: 'journal-entry' },
           el('input', {
             type: 'text',
             class: 'input input-sm',
-            value: jName,
+            value: jName, 'aria-label': '期刊名称',
             onchange: (e) => {
               const next = e.target.value.trim();
-              if (!next || next === currentName) return;
+              if (next === currentName) return;
+              if (!next || Object.hasOwn(issns, next)) {
+                e.target.value = currentName;
+                return actions.toast('请填写不重复的期刊名称', 'warn');
+              }
               const val = issns[currentName];
               delete issns[currentName];
               issns[next] = val;
@@ -1613,45 +1670,12 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
           el('div', null, issnInput, hintEl),
           el('button', {
             type: 'button',
-            class: 'btn btn-danger btn-xs',
+            class: 'btn btn-ghost btn-xs journal-remove', 'aria-label': '删除 ' + jName,
             onclick: () => { delete issns[currentName]; markDirty(); actions.rerender(); },
           }, '删除'),
         );
       }),
 
-      el('div', { class: 'kv-row', style: { marginTop: '10px', paddingTop: '10px', borderTop: '1px solid var(--border)' } },
-        el('input', {
-          type: 'text',
-          class: 'input input-sm',
-          placeholder: '期刊简称或中文刊名',
-          value: state.newJournalName || '',
-          oninput: (e) => { state.newJournalName = e.target.value; },
-        }),
-        el('input', {
-          type: 'text',
-          class: 'input input-sm mono',
-          placeholder: 'ISSN（如 0577-6686）',
-          value: state.newJournalIssn || '',
-          oninput: (e) => { state.newJournalIssn = e.target.value; },
-        }),
-        el('button', {
-          type: 'button',
-          class: 'btn btn-secondary btn-sm',
-          onclick: () => {
-            const n = (state.newJournalName || '').trim();
-            const v = (state.newJournalIssn || '').trim();
-            if (!n || !v) {
-              actions.toast('请填写期刊名称与 ISSN', 'warn');
-              return;
-            }
-            issns[n] = v;
-            state.newJournalName = '';
-            state.newJournalIssn = '';
-            markDirty();
-            actions.rerender();
-          },
-        }, '添加期刊'),
-      ),
     ),
 
     // 3. Official RSS
@@ -2453,24 +2477,80 @@ export function renderOpsView(root, ctx) {
   const visibleRuns = runs.slice(0, runsLimit);
   const remainingRuns = runs.length - visibleRuns.length;
 
-  const sourceKeys = [];
-  const seenSrc = new Set();
-  for (const r of visibleRuns) {
-    const ps = r?.stats?.per_source;
-    if (ps && typeof ps === 'object') {
-      for (const k of Object.keys(ps)) {
-        if (!seenSrc.has(k)) {
-          seenSrc.add(k);
-          sourceKeys.push(k);
-        }
-      }
-    }
-  }
+  const sourceLabels = {
+    arxiv: 'arXiv', openalex: 'OpenAlex', journals: '期刊订阅', crossref: 'Crossref',
+    semantic_scholar: 'Semantic Scholar', deepseek_search: 'DeepSeek', citations: '引文追踪', rss: 'RSS',
+  };
+  const runLine = (run, index) => {
+    const st = run.stats || {};
+    const sources = Object.entries(st.per_source || {});
+    const journals = sources.filter(([name]) => name.startsWith('期刊:'));
+    const warnings = st.journal_warnings || [];
+    const range = st.lookback_from && st.lookback_through
+      ? `${st.lookback_from} 至 ${st.lookback_through}`
+      : st.lookback_days != null ? `最近 ${st.lookback_days} 天` : '';
+    const key = run.id || run.at;
+    const expanded = state.runDetails ??= {};
+    return el('details', {
+      class: 'run-line', open: expanded[key] ?? (index === 0),
+      ontoggle: (e) => { if (e.target.isConnected) expanded[key] = e.target.open; },
+    },
+      el('summary', null,
+        el('span', { class: 'run-overview num' },
+          el('span', null, formatTime(run.at)),
+          el('span', { class: 'badge' }, ({ ci: '云端', local: '本机' })[run.mode] || run.mode || '—'),
+          warnings.length || st.lookback_omitted_days > 0 ? el('span', { class: 'run-warning' }, '需补查') : null,
+          el('span', { class: 'run-counts' }, `候选 ${st.candidates ?? '—'}　预筛 ${st.prefiltered ?? '—'}　`,
+            el('strong', null, `入选 ${st.selected ?? '—'}`)),
+        ),
+      ),
+      el('div', { class: 'run-meta' },
+        range ? el('span', null, range) : null,
+        st.journal_days ? el('span', null, `期刊回溯 ${st.journal_days} 天，读取 ${st.journal_pages} 页`) : null,
+        st.scorer ? el('span', null, st.scorer) : null,
+      ),
+      warnings.map((w) => el('div', { class: 'run-warning' }, w)),
+      st.lookback_omitted_days > 0 ? el('div', null,
+        el('span', { class: 'meta-muted' }, `还有 ${st.lookback_omitted_days} 天超出自动补查范围`),
+        el('button', {
+          type: 'button', class: 'btn btn-ghost btn-xs',
+          onclick: () => {
+            const since = Date.parse(`${st.lookback_from}T00:00:00Z`);
+            const today = new Date();
+            const utcToday = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+            const elapsed = Number.isFinite(since) ? Math.max(0, (utcToday - since) / 86400000) : st.lookback_days;
+            state.opsRunDays = String(Math.min(365, elapsed + st.lookback_omitted_days));
+            actions.rerender();
+            document.getElementById('ops-run-days')?.focus();
+          },
+        }, '设置本地补查'),
+      ) : null,
+      sources.length ? el('div', { class: 'table-wrap' },
+        el('table', { class: 'data-table run-sources' },
+          el('thead', null, el('tr', null, ['数据源', '请求', '召回', '入选'].map(t => el('th', null, t)))),
+          el('tbody', null, sources.filter(([key]) => !key.startsWith('期刊:')).map(([key, count]) =>
+            el('tr', null,
+              el('td', null, sourceLabels[key] || key),
+              [st.source_requests?.[key], count, st.source_selected?.[key]].map(value =>
+                el('td', { class: 'num' }, String(value ?? '—'))),
+            ))),
+        ),
+      ) : null,
+      journals.length ? el('details', { class: 'journal-presets' },
+        el('summary', null, `分刊召回（${journals.length} 本）`),
+        el('div', { class: 'run-meta' }, journals.map(([key, count]) => el('span', null, key.slice(3) + '　' + count))),
+      ) : null,
+      el('div', { class: 'run-meta' },
+        st.abstract_filtered != null ? el('span', null, `摘要补全 ${st.abstract_restored} 篇，过滤 ${st.abstract_filtered} 篇`) : null,
+        st.core_requests != null ? el('span', null, `CORE 请求 ${st.core_requests} 次，找到 ${st.core_pdfs} 份 PDF`) : null,
+      ),
+    );
+  };
 
-  const runsPanel = el('section', { class: 'panel', style: { marginTop: '16px' } },
+  const runsPanel = el('section', { class: 'panel run-history', style: { marginTop: '16px' } },
     el('div', { class: 'panel-head' },
       el('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-        el('h2', { class: 'panel-title' }, '历史运行与各源召回统计'),
+        el('h2', { class: 'panel-title' }, '运行历史与来源统计'),
         runs.length > 0 ? el('span', { class: 'meta-muted num' }, `共 ${runs.length} 条`) : null,
       ),
       el('button', {
@@ -2487,60 +2567,8 @@ export function renderOpsView(root, ctx) {
           el('p', null, '点击「立即运行」或「试运行」，或从 GitHub 拉取运行记录。'),
         )
       : el('div', null,
-          el('div', { class: 'table-wrap' },
-            el('table', { class: 'data-table' },
-              el('thead', null,
-                el('tr', null,
-                  el('th', null, '运行时间'),
-                  el('th', null, '模式'),
-                  el('th', null, '基础检索范围'),
-                  el('th', null, '候选'),
-                  el('th', null, '预筛'),
-                  el('th', null, '入选'),
-                  el('th', null, '评分器'),
-                  ...sourceKeys.map((sk) => el('th', null, sk)),
-                ),
-              ),
-              el('tbody', { id: 'ops-runs-tbody' },
-                visibleRuns.map((r) => {
-                  const st = r.stats || {};
-                  const ps = st.per_source || {};
-                  return el('tr', null,
-                    el('td', { class: 'num', style: { whiteSpace: 'nowrap' } }, formatTime(r.at)),
-                    el('td', null, el('span', { class: 'badge' }, r.mode || '—')),
-                    el('td', null,
-                      st.lookback_from && st.lookback_through
-                        ? el('div', { class: 'num' }, `${st.lookback_from} 至 ${st.lookback_through}`)
-                        : st.lookback_days != null ? `最近 ${st.lookback_days} 天` : '—',
-                      st.lookback_omitted_days > 0 ? el('div', null,
-                        el('span', { class: 'meta-muted' }, `还有 ${st.lookback_omitted_days} 天超出自动补查范围`),
-                        el('button', {
-                          type: 'button', class: 'btn btn-ghost btn-xs',
-                          onclick: () => {
-                            const since = Date.parse(`${st.lookback_from}T00:00:00Z`);
-                            const today = new Date();
-                            const utcToday = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
-                            const elapsed = Number.isFinite(since) ? Math.max(0, (utcToday - since) / 86400000) : st.lookback_days;
-                            state.opsRunDays = String(Math.min(365, elapsed + st.lookback_omitted_days));
-                            actions.rerender();
-                            document.getElementById('ops-run-days')?.focus();
-                          },
-                        }, '设置本地补查'),
-                      ) : null,
-                    ),
-                    el('td', { class: 'num' }, String(st.candidates ?? '—')),
-                    el('td', { class: 'num' }, String(st.prefiltered ?? '—')),
-                    el('td', { class: 'num', style: { fontWeight: '600' } }, String(st.selected ?? '—')),
-                    el('td', { class: 'mono' }, String(st.scorer || '—')),
-                    ...sourceKeys.map((sk) => {
-                      const val = ps[sk];
-                      return el('td', { class: 'num' }, val === undefined || val === null ? '—' : String(val));
-                    }),
-                  );
-                }),
-              ),
-            ),
-          ),
+          el('p', { class: 'panel-desc' }, '同一篇论文可计入多个来源。“—”表示没有记录。'),
+          el('div', { id: 'ops-runs-tbody' }, visibleRuns.map(runLine)),
           hasMoreRuns ? el('div', { class: 'citation-toggle-row' },
             el('div', { class: 'paper-actions-group' },
               !directExpandMode && runsExpanded && remainingRuns > 0 ? el('button', {
@@ -3056,6 +3084,19 @@ const FEISHU_GUIDE_IMAGES = [
   },
 ];
 
+export function hasSecretChanges(state) {
+  const values = state.secrets?.values || {};
+  return Object.entries(state.secretsDraft || {}).some(([key, value]) => {
+    if (key === 'zoteroWeb') {
+      return Object.entries(value).some(([k, v]) => state.secrets?.zotero_web?.[k] !== v);
+    }
+    const saved = values[key];
+    if (!saved) return false;
+    const next = String(value ?? '').trim();
+    return saved.secret ? Boolean(next) : next !== (saved.value ?? saved.default ?? '');
+  });
+}
+
 function renderSecretsEditor(ctx) {
   const { state, actions } = ctx;
   if (state.loading.secrets && !state.secrets) {
@@ -3091,7 +3132,7 @@ function renderSecretsEditor(ctx) {
       if (state.secretsDraft !== draft) return;
       actions.applyLocalSecrets(updated);
       for (const k of keys) {
-        if (k === 'ZOTERO_ID' || vals[k]?.secret) delete draft[k];
+        if (draft[k] === payload[k]) delete draft[k];
       }
       if (savesZotero && Object.keys(zoteroDraft).length) {
         delete draft.zoteroWeb;
@@ -3117,7 +3158,7 @@ function renderSecretsEditor(ctx) {
       const updated = await api.saveSecrets({}, [key]);
       if (state.secretsDraft !== draft) return;
       actions.applyLocalSecrets(updated);
-      draft[key] = '';
+      delete draft[key];
       if (zoteroKeys.includes(key)) actions.invalidateZotero();
       actions.toast(`已清除 ${key}`, 'ok');
     } catch (err) {
@@ -3132,18 +3173,19 @@ function renderSecretsEditor(ctx) {
 
   const renderField = ({
     key, label, placeholder, hint, type, options, selectValue, onSelect, inputmode, disabled,
-    clearable = true, statusBelow = false,
+    clearable = true, statusBelow = false, hideLabel = false,
   }) => {
     const info = vals[key] || {};
     const isSecret = Boolean(info.secret);
     const inGh = ghSecrets ? ghSecrets.has(key) : null;
-    const statusBadge = isSecret
+    const cloudOnly = hideLabel && inGh && !info.configured;
+    const statusBadge = isSecret && !cloudOnly
       ? (info.configured
           ? el('span', { class: 'badge badge-ok' }, `本机已配置 ${info.preview || ''}`)
           : el('span', { class: 'badge' }, inGh ? '本机未填' : '未配置'))
       : null;
     const ghBadge = inGh === true
-      ? el('span', { class: 'badge badge-accent', title: '已在 GitHub Actions Secrets 中配置' }, '云端已配置')
+      ? el('span', { class: 'badge badge-accent', title: '已在 GitHub Actions Secrets 中配置' }, cloudOnly ? '仅云端配置' : '云端已配置')
       : null;
     const clearButton = isSecret && info.configured && clearable ? el('button', {
       type: 'button',
@@ -3165,6 +3207,7 @@ function renderSecretsEditor(ctx) {
         onchange: (e) => {
           if (onSelect) onSelect(e.target.value);
           else draft[key] = e.target.value;
+          actions.updateNavBadges();
         },
       }, options.map(([v, txt]) => el('option', { value: v }, txt)));
     } else {
@@ -3177,13 +3220,21 @@ function renderSecretsEditor(ctx) {
         disabled,
         'aria-describedby': hint ? `sec-${key}-hint` : null,
         value: isSecret ? (draft[key] || '') : (draft[key] ?? info.value ?? ''),
-        placeholder: isSecret && info.configured ? '已保存（留空保持不变，输入则覆盖）' : (placeholder || ''),
-        oninput: (e) => { draft[key] = e.target.value; },
+        placeholder: isSecret && info.configured ? (hideLabel ? '已保存，输入新密钥可替换' : '已保存（留空保持不变，输入则覆盖）') : (placeholder || ''),
+        oninput: (e) => {
+          draft[key] = e.target.value;
+          actions.updateNavBadges();
+          const row = e.target.closest('.source-credential');
+          if (row) {
+            row.querySelector('[role="status"]').textContent = '';
+            row.querySelector('button[aria-label]').disabled = !info.configured || Boolean(e.target.value.trim());
+          }
+        },
       });
     }
 
     return el('div', { class: 'field' },
-      el('div', { class: 'secret-label-row' },
+      hideLabel ? null : el('div', { class: 'secret-label-row' },
         el('label', { class: 'field-label', for: `sec-${key}`, style: { margin: 0 } }, label),
         statusBelow ? null : status,
       ),
@@ -3431,7 +3482,7 @@ function renderSecretsEditor(ctx) {
           type: 'checkbox',
           checked: Boolean(zoteroWeb.enabled),
           disabled: state.secretsSaving,
-          onchange: (e) => { zoteroDraft.enabled = e.target.checked; },
+          onchange: (e) => { zoteroDraft.enabled = e.target.checked; actions.updateNavBadges(); },
         }),
         el('span', null, '启用云端 Zotero Web API'),
       ),
@@ -3444,30 +3495,52 @@ function renderSecretsEditor(ctx) {
     ),
   );
 
-  // 5. 嵌入模型 & 学术数据源 API（可选）
-  const optionalPanel = el('section', { class: 'panel' },
-    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
-      el('div', null,
-        titleWithIcon('database', '嵌入模型与学术数据源 API（可选）'),
-        el('p', { class: 'panel-desc' }, '不填可正常使用（嵌入自动回退本地模型或 TF-IDF）；填写后可提升语义预筛精度与限速配额。'),
-      ),
+  const sourceField = (source, key, label, url) => {
+    const saved = Boolean(vals[key]?.configured);
+    const status = el('span', { class: 'field-hint', role: 'status' });
+    const action = source === 'openalex' ? '查额度' : '测试连接';
+    const check = el('button', {
+      type: 'button', class: 'btn btn-secondary btn-sm', disabled: !saved || Boolean(draft[key]?.trim()),
+      'aria-label': label + ' 本机' + action,
+      onclick: async () => {
+        check.disabled = true;
+        status.textContent = '正在检查本机密钥…';
+        try {
+          status.textContent = (await api.probeSource(source)).message;
+        } catch {
+          status.textContent = '控制台请求失败，请稍后重试';
+        } finally {
+          check.disabled = Boolean(draft[key]?.trim());
+        }
+      },
+    }, action);
+    return el('div', { class: 'source-credential' },
+      el('div', { class: 'source-name' }, el('label', { class: 'field-label', for: 'sec-' + key }, label),
+        extLink(url, '申请密钥')),
+      renderField({ key, label: 'API 密钥', placeholder: '输入本机密钥', statusBelow: true, hideLabel: true }),
+      check, status,
+    );
+  };
+
+  const optionalPanel = el('section', { class: 'panel source-panel' },
+    el('div', { class: 'source-heading' }, titleWithIcon('database', '学术数据源'),
+      el('span', { class: 'panel-desc' }, '仅检查本机已保存的密钥')),
+    el('div', { class: 'source-credentials' },
+      sourceField('openalex', 'OPENALEX_API_KEY', 'OpenAlex', 'https://openalex.org/settings/api'),
+      sourceField('semantic_scholar', 'S2_API_KEY', 'Semantic Scholar', 'https://www.semanticscholar.org/product/api#api-key-form'),
+      sourceField('core', 'CORE_API_KEY', 'CORE · PDF', 'https://core.ac.uk/services/api'),
     ),
-    el('div', { class: 'secret-links-bar' },
-      el('span', { class: 'meta-muted' }, '申请入口：'),
-      extLink('https://cloud.siliconflow.cn/', '硅基流动'),
-      extLink('https://www.semanticscholar.org/product/api#api-key-form', 'Semantic Scholar'),
-      extLink('https://openalex.org/settings/api', 'OpenAlex'),
-      extLink('https://core.ac.uk/services/api', 'CORE'),
+    el('div', { class: 'grid-2' },
+      renderField({ key: 'OPENALEX_EMAIL', label: 'OpenAlex 联系邮箱', type: 'email', placeholder: 'you@university.edu', statusBelow: true }),
+      renderField({ key: 'UNPAYWALL_EMAIL', label: 'Unpaywall 邮箱', type: 'email', placeholder: '留空沿用 OpenAlex 邮箱', statusBelow: true }),
     ),
+    el('div', { class: 'journal-heading' },
+      el('h3', { class: 'panel-title' }, '嵌入模型'), extLink('https://cloud.siliconflow.cn/', '硅基流动'),
+      el('span', { class: 'panel-desc' }, '留空使用本地模型或 TF-IDF')),
     el('div', { class: 'grid-3' },
-      renderField({ key: 'EMBED_API_KEY', label: '嵌入模型 Key（EMBED_API_KEY）', placeholder: '可选' }),
-      renderField({ key: 'EMBED_BASE_URL', label: '嵌入接口地址（EMBED_BASE_URL）', placeholder: 'https://api.siliconflow.cn/v1' }),
-      renderField({ key: 'EMBED_MODEL', label: '嵌入模型名（EMBED_MODEL）', placeholder: 'Qwen/Qwen3-Embedding-8B' }),
-      renderField({ key: 'S2_API_KEY', label: 'Semantic Scholar（S2_API_KEY）', placeholder: '避免匿名限速' }),
-      renderField({ key: 'OPENALEX_EMAIL', label: '礼貌池邮箱（OPENALEX_EMAIL）', type: 'email', placeholder: 'you@university.edu' }),
-      renderField({ key: 'OPENALEX_API_KEY', label: 'OpenAlex Key（OPENALEX_API_KEY）', placeholder: '可选' }),
-      renderField({ key: 'UNPAYWALL_EMAIL', label: 'Unpaywall 邮箱（UNPAYWALL_EMAIL）', type: 'email', placeholder: '留空复用 OPENALEX_EMAIL' }),
-      renderField({ key: 'CORE_API_KEY', label: 'CORE v3 Key（CORE_API_KEY）', placeholder: '可选' }),
+      renderField({ key: 'EMBED_API_KEY', label: '模型密钥', placeholder: '可选', statusBelow: true }),
+      renderField({ key: 'EMBED_BASE_URL', label: '接口地址', placeholder: 'https://api.siliconflow.cn/v1', statusBelow: true }),
+      renderField({ key: 'EMBED_MODEL', label: '模型名称', placeholder: 'Qwen/Qwen3-Embedding-8B', statusBelow: true }),
     ),
   );
 
@@ -3495,14 +3568,17 @@ function renderSecretsEditor(ctx) {
           type: 'button',
           class: 'btn btn-primary',
           disabled: state.secretsSaving,
+          id: 'save-local-secrets',
           onclick: () => saveGroup(allKeys, '设置已保存到本机'),
         }, state.secretsSaving ? '保存中…' : '保存全部到本机'),
         el('button', {
           type: 'button',
           class: 'btn btn-secondary',
+          id: 'sync-github-secrets',
           disabled: syncingGh || state.secretsSaving || !ready.gh_authed,
           title: ready.gh_authed ? '将本机已保存的非空密钥同步到 GitHub Actions Secrets' : '未登录 gh（纯本地模式无需同步）',
           onclick: async () => {
+            if (hasSecretChanges(state)) return actions.toast('请先保存本机设置，再同步密钥', 'warn');
             if (!window.confirm('将本机 .env 中已填写的密钥同步到 GitHub Actions Secrets？')) return;
             try {
               const job = await api.syncSecretsGitHub();
@@ -4119,6 +4195,10 @@ async function reloadAllAfterWorkspaceSwitch(ctx) {
   state.config = null;
   state.configBase = null;
   state.configDraft = null;
+  state.configLoad = null;
+  state.jobsLoad = null;
+  state.trackedActiveJobIds = new Set();
+  state.legacyConfigPending = false;
   state.configRevision = undefined;
   state.configDirty = false;
   state.configValidation = null;
@@ -4248,7 +4328,7 @@ function renderWorkspacesTab(ctx) {
                       }
                       return;
                     }
-                    if (state.configDirty && !window.confirm('当前工作空间有未保存的配置修改，切换将丢弃未保存修改。确定切换？')) {
+                    if ((state.configDirty || state.zoteroDirty || hasSecretChanges(state)) && !window.confirm('当前工作空间有未保存的配置修改，切换将丢弃未保存修改。确定切换？')) {
                       return;
                     }
                     state.wsSwitching = true;

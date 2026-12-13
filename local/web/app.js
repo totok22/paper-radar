@@ -4,7 +4,7 @@ import {
 import { renderPapersView, handlePapersKeydown } from './pages_papers.js';
 import { renderAdhocView, handleAdhocKeydown } from './pages_adhoc.js';
 import { renderDownloadsView, renderZoteroView, renderWatchlistView } from './pages_workspace.js';
-import { renderConfigView, renderSettingsView, renderOpsView } from './pages_admin.js';
+import { handleSaveConfig, hasSecretChanges, renderConfigView, renderSettingsView, renderOpsView } from './pages_admin.js';
 
 const VALID_TABS = new Set(['papers', 'adhoc', 'downloads', 'watchlist', 'config', 'zotero', 'ops', 'settings']);
 const UPDATE_CHANNELS = ['stable', 'beta'];
@@ -658,7 +658,60 @@ function computeTopbarMeta() {
   return '';
 }
 
+function renderSaveNotice() {
+  const bar = document.getElementById('save-notice');
+  if (!bar) return;
+  const overview = state.overview;
+  const connected = Boolean(overview?.remote_url);
+  const secretsPage = state.tab === 'settings' && state.settingsSubtab === 'secrets';
+  const pushing = state.jobs.some(j => j.kind === 'git_sync' && isJobActive(j));
+  const syncing = state.jobs.some(j => j.kind === 'github_secrets' && isJobActive(j));
+  const oldServer = overview && !Object.hasOwn(overview, 'config_pending');
+  const configPending = overview?.config_pending ?? state.legacyConfigPending;
+  const pending = connected && (configPending || overview.feedback_pending);
+  const secretChanges = hasSecretChanges(state);
+  btnGlobalSync?.classList.toggle('needs-push', Boolean(pending && !state.configDirty));
+  const rows = [];
+  const add = (text, label, onClick, disabled = false) => {
+    rows.push({ text, label, onClick, disabled });
+  };
+  if (oldServer && !state.configDirty && !secretChanges && !state.zoteroDirty && !pending) {
+    const blocked = state.loading.restartConsole || overview.active_jobs > 0 || !overview.restart_supported;
+    add(state.updateRestartError || '后台版本较旧，重启控制台后可持续跟踪待推送的改动',
+      state.loading.restartConsole ? '重启中…' : '重启控制台', restartConsole, blocked);
+  }
+  if (state.configDirty) {
+    add(connected ? '配置有改动，保存后可推送到云端' : '配置尚未保存',
+      '保存配置', () => handleSaveConfig({ state, actions }), state.configBusy);
+  } else if (pending && !state.configDirty) {
+    const what = overview.feedback_pending ? (configPending ? '配置和反馈' : '反馈') : '配置';
+    add(what + (oldServer ? '已保存到本机，请推送配置并重启控制台' : '已保存到本机，云端待更新'), pushing ? '推送中…' : '推送配置', gitSync, pushing);
+  }
+  if (secretsPage && secretChanges) {
+    add('设置有改动，请先保存到本机', '保存到本机',
+      () => document.getElementById('save-local-secrets')?.click(), state.secretsSaving);
+  } else if (connected && overview.secrets_pending && !secretChanges) {
+    add('密钥设置已保存，需单独同步到 GitHub', syncing ? '同步中…' : '前往同步', async () => {
+      if (!state.secrets) await loadSecrets();
+      state.settingsSubtab = 'secrets';
+      navigate('settings');
+      const target = document.getElementById('sync-github-secrets');
+      target?.scrollIntoView({ block: 'center' });
+      target?.focus({ preventScroll: true });
+    }, syncing);
+  }
+  // Avoid replacing focused buttons during background polling and typing.
+  const signature = JSON.stringify(rows);
+  if (bar.dataset.signature === signature) return;
+  bar.dataset.signature = signature;
+  bar.classList.toggle('hidden', !rows.length);
+  setChildren(bar, rows.map(({ text, label, onClick, disabled }) =>
+    el('div', { class: 'save-notice-row' }, el('span', null, text),
+      el('button', { class: 'btn btn-secondary btn-xs', type: 'button', disabled, onclick: onClick }, label))));
+}
+
 function updateNavBadges() {
+  renderSaveNotice();
   const papersBadge = document.getElementById('nav-badge-papers');
   const dlBadge = document.getElementById('nav-badge-downloads');
   const wlBadge = document.getElementById('nav-badge-watchlist');
@@ -804,12 +857,16 @@ function rerender(fromBackgroundPoll = false) {
 async function loadOverview(force = false) {
   if (state.loading.overview && !force) return;
   state.loading.overview = true;
+  const request = state.overviewRequest = Symbol();
   try {
-    state.overview = await api.getOverview();
+    const overview = await api.getOverview();
+    if (request !== state.overviewRequest) return;
+    state.overview = overview;
     state.errors.overview = null;
   } catch (err) {
-    state.errors.overview = err.message;
+    if (request === state.overviewRequest) state.errors.overview = err.message;
   } finally {
+    if (request !== state.overviewRequest) return;
     state.loading.overview = false;
     renderOverview();
     updateNavBadges();
@@ -833,6 +890,7 @@ async function loadWorkspaces(force = false) {
 }
 
 function resetWorkspaceScopedState() {
+  state.overview = null;
   state.papers = [];
   state.papersLoaded = false;
   state.paperLoad = null;
@@ -858,6 +916,9 @@ function resetWorkspaceScopedState() {
   state.config = null;
   state.configBase = null;
   state.configDraft = null;
+  state.configLoad = null;
+  state.jobsLoad = null;
+  state.legacyConfigPending = false;
   state.configRevision = undefined;
   state.configDirty = false;
   state.configValidation = null;
@@ -925,7 +986,7 @@ async function switchWorkspace(id) {
   const activeId = state.workspaces?.active_id;
   if (id === activeId) return;
 
-  if ((state.configDirty || state.zoteroDirty) && !window.confirm('当前有未保存的研究方向或 Zotero 映射更改，切换工作区将丢弃未保存内容，是否继续？')) {
+  if ((state.configDirty || state.zoteroDirty || hasSecretChanges(state)) && !window.confirm('当前有未保存的配置、密钥或 Zotero 映射更改，切换工作区将丢弃未保存内容，是否继续？')) {
     renderWorkspaceSelector();
     return;
   }
@@ -1034,16 +1095,19 @@ async function loadPapers(force = false, fromPoll = false) {
 
 async function loadJobs(force = false, fromPoll = false) {
   if (state.loading.jobs && !force) return;
+  const request = state.jobsLoad = Symbol();
   state.loading.jobs = true;
   try {
     const res = await api.getJobs();
+    if (state.jobsLoad !== request) return;
     const list = Array.isArray(res.jobs) ? res.jobs : [];
     handleJobTransitions(list);
     state.jobs = list;
     state.errors.jobs = null;
   } catch (err) {
-    state.errors.jobs = err.message;
+    if (state.jobsLoad === request) state.errors.jobs = err.message;
   } finally {
+    if (state.jobsLoad !== request) return;
     state.loading.jobs = false;
     rerender(fromPoll);
     ensurePolling();
@@ -1130,22 +1194,30 @@ async function loadWatchlist(force = false, fromPoll = false) {
 
 async function loadConfig(force = false, fromPoll = false) {
   if (state.loading.config && !force) return;
+  const request = state.configLoad = Symbol();
+  const revision = state.configRevision;
   state.loading.config = true;
   if (!state.configDraft) rerender(fromPoll);
   try {
     const res = await api.getConfig();
+    if (state.configLoad !== request || revision !== state.configRevision || state.configBusy) return;
     const cfg = res.config || {};
     state.config = cfg;
-    state.configRevision = res.revision;
-    if (!state.configDirty || force) {
+    // A watchlist edit changes the file revision without changing editable fields.
+    // Never advance a draft past conflicting changes to those fields.
+    if (!state.configDirty || JSON.stringify(state.configBase) === JSON.stringify(cfg)) {
+      state.configRevision = res.revision;
+    }
+    if (!state.configDirty) {
       state.configBase = deepClone(cfg);
       state.configDraft = deepClone(cfg);
       state.configDirty = false;
     }
     state.errors.config = null;
   } catch (err) {
-    state.errors.config = err.message;
+    if (state.configLoad === request) state.errors.config = err.message;
   } finally {
+    if (state.configLoad !== request) return;
     state.loading.config = false;
     rerender(fromPoll);
   }
@@ -1567,8 +1639,9 @@ function trackJobs(jobs) {
     const idx = state.jobs.findIndex((x) => x.id === j.id);
     if (idx >= 0) state.jobs[idx] = j;
     else state.jobs.unshift(j);
-    if (isJobActive(j)) state.trackedActiveJobIds.add(j.id);
+    state.trackedActiveJobIds.add(j.id);
   }
+  if (jobs.some(j => j?.status && !isJobActive(j))) handleJobTransitions(jobs);
   rerender();
   ensurePolling();
 }
@@ -1646,8 +1719,10 @@ function handleJobTransitions(latestJobs) {
     else if (job.kind === 'github_ci') {
       loadGitHub(true);
     } else if (job.kind === 'github_secrets') {
+      loadOverview(true);
       loadSecrets(true, true);
     } else if (isCodeUpdateJob(job) || ['run', 'eval', 'git_pull', 'git_sync', 'schedule'].includes(job.kind)) {
+      if (ok && job.kind === 'git_sync' && !job.result?.skipped?.length) state.legacyConfigPending = false;
       completedRunOrGit = true;
       if (ok && (job.kind === 'git_update' || job.result?.code)) checkForUpdate(true);
     }
@@ -1821,6 +1896,11 @@ async function gitPull(code = false) {
 }
 
 async function gitSync() {
+  if (state.configDirty) {
+    toast('请先保存配置，再推送到云端', 'warn');
+    return;
+  }
+  if (btnGlobalSync.disabled || state.jobs.some(j => j.kind === 'git_sync' && isJobActive(j))) return;
   btnGlobalSync.disabled = true;
   try {
     const job = await api.postGitSync();
@@ -2083,8 +2163,12 @@ function bindGlobalEvents() {
     }
   });
 
+  window.addEventListener('radar:settings-saved', ({ detail }) => {
+    loadOverview(true);
+    if (detail === '/api/watchlist') loadConfig(true, true);
+  });
   window.addEventListener('beforeunload', (e) => {
-    if (state.configDirty || state.zoteroDirty) {
+    if (state.configDirty || state.zoteroDirty || hasSecretChanges(state)) {
       e.preventDefault();
       e.returnValue = '';
     }

@@ -130,7 +130,7 @@ py -3.12 -m local.installer
 | `LLM_BASE_URL` / `LLM_MODEL` | 大模型接口地址与模型名，默认 `https://api.deepseek.com` 与 `deepseek-flash` | 使用其他兼容接口或模型时填写 |
 | `EMBED_API_KEY` / `EMBED_BASE_URL` / `EMBED_MODEL` | 向量嵌入模型配置（如硅基流动 `Qwen/Qwen3-Embedding-8B`） | 可选；不填自动回退本地模型或 TF-IDF |
 | `S2_API_KEY` | [Semantic Scholar](https://www.semanticscholar.org/product/api#api-key-form) API 密钥 | 可选；用于减少公共接口限速 |
-| `OPENALEX_EMAIL` / `OPENALEX_API_KEY` / `UNPAYWALL_EMAIL` | OpenAlex 与 Unpaywall 请求邮箱及可选密钥（`UNPAYWALL_EMAIL` 留空会复用 `OPENALEX_EMAIL`） | 可选；用于进入礼貌请求池和获取 OA 链接 |
+| `OPENALEX_EMAIL` / `OPENALEX_API_KEY` / `UNPAYWALL_EMAIL` | OpenAlex 与 Unpaywall 请求邮箱及可选密钥（`UNPAYWALL_EMAIL` 留空会复用 `OPENALEX_EMAIL`） | 可选。OpenAlex 匿名请求共享网络额度，密钥提供独立额度并支持游标翻页。[官方说明](https://help.openalex.org/api/authentication/) |
 | `CORE_API_KEY` | [CORE v3](https://core.ac.uk/services/api) 机构仓储检索密钥 | 可选；用于补充开放获取 PDF 源 |
 | `ZOTERO_ID` / `ZOTERO_KEY` | [Zotero Web API](https://www.zotero.org/settings/keys/new) 用户数字 ID 与只读密钥 | 可选；仅云端读取 Zotero 时需要，同时需设 `zotero.enabled: true` |
 | `FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_RECEIVE_ID` / `FEISHU_RECEIVE_ID_TYPE` | 飞书自建应用凭证与接收方 ID（`chat_id` 或 `open_id`） | 可选；仅需向飞书直接发送 PDF 文件时填写 |

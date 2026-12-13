@@ -6,6 +6,7 @@ lookback_days: 3            # 选择固定范围时，每次检索的天数
 state_db: data/state.sqlite # 旧库兼容入口；持久记录写入 data/*.jsonl，缓存写入 .cache/
 report_dir: reports
 dedup_fuzzy: 0.93
+abstract_restore_limit: 20  # 每轮按 DOI 补摘要的篇数，0 关闭，最高 20
 
 schedule:
   cron: "30 0 * * 1"        # 00:30 UTC 每周一 = 北京时间每周一 08:30
@@ -46,7 +47,8 @@ sources:
   journals:
     enabled: false
     lookback_days: 14
-    per_journal: 20
+    max_pages: 10           # 每页 100 条，读完提前停止
+    # weekly_backfill: true  # 默认随自适应模式，每隔 7 天至少回溯 28 天
     issns: {}
   semantic_scholar:
     enabled: true

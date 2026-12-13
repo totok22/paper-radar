@@ -13,6 +13,7 @@ from croniter import CroniterBadDateError, croniter
 
 from .config_schema import FEISHU_DEFAULTS, FIRST_LOOKBACK_DAYS, PDF_DEFAULTS, SCHEDULE_DEFAULTS, aliased_value
 from .dedup import dedup
+from .http import count_requests
 from .interests import build_topics
 from .interests.seeds import enrich_seed_texts
 from .interests.zotero_source import excluded, load_manifest
@@ -26,6 +27,7 @@ from .rank.score import final_scores, lock_control_topics, mmr_select, prefilter
 from .s2 import get_client
 from .sources import REGISTRY
 from .sources.citations import refresh
+from .sources.crossref import restore_abstracts
 from .store import Store
 from .util import shanghai_today
 from .validate import ConfigError
@@ -91,6 +93,21 @@ def _lookback(cfg: dict, runs: list[dict], current: datetime) -> Lookback:
     return Lookback(days, partial_override=adaptive and days < _planned_lookback(cfg, runs, current).days)
 
 
+def _journal_backfill(cfg, runs, today):
+    journals = (cfg.get("sources") or {}).get("journals") or {}
+    adaptive = (cfg.get("schedule") or {}).get("lookback_mode") == "adaptive"
+    if (not journals.get("enabled") or not journals.get("weekly_backfill", adaptive)
+            or cfg.get("_days_override") is not None):
+        return False
+    for run in runs:
+        stats = run.get("stats") or {}
+        if (run.get("success", True) and not run.get("dry_run") and not stats.get("no_mark")
+                and stats.get("journal_backfill") and stats.get("lookback_through")
+                and not stats.get("journal_warnings")):
+            return (today - date.fromisoformat(stats["lookback_through"])).days >= 7
+    return True
+
+
 def effective_lookback(cfg: dict, runs: list[dict], *, today=None) -> int:
     return _lookback(cfg, runs, today or datetime.now().astimezone()).days
 
@@ -108,7 +125,8 @@ def _mark_pushed(store: Store, papers: list, delivery: str) -> None:
 def run(cfg: dict, dry_run: bool = False, no_mark: bool = False, *, mode: str = "ci", notify: str = "auto") -> dict:
     with closing(Store(cfg.get("state_db", "data/state.sqlite"))) as store:
         current = datetime.now().astimezone()
-        window = _lookback(cfg, store.runs(), current)
+        runs = store.runs()
+        window = _lookback(cfg, runs, current)
         window_stats = {
             "lookback_from": (current.date() - timedelta(days=window.days)).isoformat(),
             "lookback_through": current.date().isoformat(),
@@ -119,7 +137,8 @@ def run(cfg: dict, dry_run: bool = False, no_mark: bool = False, *, mode: str = 
                  window_stats["lookback_from"], window_stats["lookback_through"], window.days)
         if window.omitted_days:
             log.warning("有 %d 天超出自动补查范围，可手动扩大范围补查", window.omitted_days)
-        cfg = {**cfg, "lookback_days": window.days, "_lookback_stats": window_stats}
+        cfg = {**cfg, "lookback_days": window.days, "_lookback_stats": window_stats,
+               "_journal_backfill": _journal_backfill(cfg, runs, current.date())}
         try:
             result = _run(cfg, store, dry_run, no_mark, mode=mode, notify=notify)
         except Exception as exc:
@@ -161,18 +180,30 @@ def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool, *, mode: str = "
     n_seed = enrich_seed_texts(topics, store, s2key, cfg)
     log.info("topics=%d, seed abstracts=%d", len(topics), n_seed)
 
+    requests_by_source, journal_stats = {}, {}
     raw, per_source, failed_sources = [], OrderedDict(), []
     for name, scfg in (cfg.get("sources") or {}).items():
         if not isinstance(scfg, dict) or not scfg.get("enabled", False) or name not in REGISTRY:
             continue
         try:
-            source = REGISTRY[name]({**scfg}, cfg)
-            got = source.fetch(topics)
+            with count_requests() as counts:
+                source = REGISTRY[name]({**scfg}, cfg)
+                got = source.fetch(topics)
+            if name == "journals":
+                journal_stats = {"journal_days": getattr(source, "days_used", None),
+                                 "journal_pages": getattr(source, "pages", 0),
+                                 "journal_warnings": getattr(source, "warnings", []),
+                                 "journal_backfill": bool(cfg.get("_journal_backfill"))}
+                if getattr(source, "failed", False):
+                    failed_sources.append(name)
             per_source.update(getattr(source, "per_journal", {}))
         except Exception as e:
             log.exception("source %s crashed: %s", name, e)
             got = []
             failed_sources.append(name)
+            if name == "journals":
+                journal_stats["journal_warnings"] = ["期刊检索异常，结果可能不完整，请检查运行日志"]
+        requests_by_source[name] = counts.total()
         per_source[name] = len(got or [])
         log.info("source %-16s %4d papers", name, len(got or []))
         raw += got or []
@@ -180,7 +211,9 @@ def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool, *, mode: str = "
     version_changes = {}
     if (cfg.get("watchlist") or {}).get("enabled"):
         try:
-            citation_hits, version_changes = refresh(cfg, store, dry_run=dry_run)
+            with count_requests() as counts:
+                citation_hits, version_changes = refresh(cfg, store, dry_run=dry_run)
+            requests_by_source["citations"] = counts.total()
             per_source["citations"] = len(citation_hits)
             raw.extend(citation_hits)
         except Exception as exc:
@@ -193,6 +226,10 @@ def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool, *, mode: str = "
     cands = dedup(raw, seen_keys, store.seen_titles(), float(cfg.get("dedup_fuzzy", 0.93)))
     cands = excluded(cands, load_manifest(cfg, store))
     min_abs = int(cfg.get("min_abstract_chars", 80))
+    before_abstract = len(cands)
+    with count_requests() as counts:
+        restored = restore_abstracts(cands, min_abs, int(cfg.get("abstract_restore_limit", 20)))
+    abstract_requests = counts.total()
     cands = [p for p in cands if len(p.abstract or "") >= min_abs]
     log.info("after dedup/history/abstract filter: %d", len(cands))
 
@@ -254,7 +291,8 @@ def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool, *, mode: str = "
     )
     fill_heuristic_text(selected, topics)
     try:
-        resolve_pdfs(selected, cfg, store)
+        with count_requests() as pdf_counts:
+            resolve_pdfs(selected, cfg, store)
     except Exception as e:
         log.warning("PDF resolve skipped: %s", e)
 
@@ -271,6 +309,13 @@ def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool, *, mode: str = "
     stats = {
         "lookback_days": cfg["lookback_days"], "no_mark": no_mark,
         **cfg.get("_lookback_stats", {}),
+        **journal_stats,
+        "source_requests": requests_by_source,
+        "source_selected": {k: sum(k in p.sources for p in selected) for k in per_source if ":" not in k},
+        "core_requests": pdf_counts.get("api.core.ac.uk", 0),
+        "core_pdfs": sum(p.signals.get("pdf_source") == "core" for p in selected),
+        "abstract_requests": abstract_requests, "abstract_restored": restored,
+        "abstract_filtered": before_abstract - len(cands),
         "failed_sources": failed_sources,
         "all_sources_failed": bool(failed_sources) and all(name in failed_sources for name in per_source if ":" not in name),
         "per_source": dict(per_source), "raw": len(raw), "candidates": len(cands),

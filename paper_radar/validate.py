@@ -4,8 +4,7 @@ from __future__ import annotations
 import re
 
 from .config_schema import DEFAULT_SUMMARY_LENGTH, SCHEDULE_DEFAULTS, SUMMARY_LENGTHS, WRITING_FOCUS_LIMIT, aliased_value
-
-_ISSN = re.compile(r"^\d{4}-?\d{3}[\dXx]$")
+from .issn import checked_issn
 
 
 class ConfigError(ValueError):
@@ -65,9 +64,11 @@ def validate_config(cfg: dict) -> list[str]:
             warnings.append(f"ranking.weights 之和为 {total:.2f}（不是 1），分数仍会按这些权重相加")
 
     issns = ((cfg.get("sources") or {}).get("journals") or {}).get("issns") or {}
+    if not isinstance(issns, dict):
+        raise ConfigError("请按期刊名称填写 ISSN")
     for name, issn in issns.items():
-        if issn and not _ISSN.match(str(issn).strip()):
-            warnings.append(f"期刊 {name} 的 ISSN 看起来不合法: {issn}")
+        if not checked_issn(issn):
+            warnings.append(f"期刊 {name} 的 ISSN 格式或校验位错误: {issn}")
 
     days = cfg.get("lookback_days", 3)
     try:

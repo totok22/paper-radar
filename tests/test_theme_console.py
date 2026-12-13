@@ -862,3 +862,80 @@ assert.ok(walk(root).some((n) => n.tagName === 'A' && n.attrs.href === 'https://
     assert res.returncode == 0, res.stderr or res.stdout
 
 
+
+
+def test_sync_reminders_follow_success_and_do_not_store_credentials(tmp_path, monkeypatch):
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    import pytest
+
+    from local.server import Console
+    from paper_radar.git_state import GitState
+
+    monkeypatch.delenv("OPENALEX_API_KEY", raising=False)
+    monkeypatch.setenv("OPENALEX_API_KEY", "mock-env")
+    with closing(Console(_write_minimal_config(tmp_path))) as app:
+        monkeypatch.setattr(app.jobs, "submit", lambda kind, fn, **kw: fn(lambda _: None))
+        monkeypatch.setattr(app, "secrets_status", lambda **kw: {})
+        app.save_config({"config": {"lookback_days": 8}})
+        app.save_secrets({"values": {"OPENALEX_API_KEY": "mock-private-value"}})
+        assert "mock-private-value" not in app.settings.read_text()
+        pending = app.options()["pending_sync"]
+        assert set(pending) == {"config", "OPENALEX_API_KEY"}
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("offline")
+
+        monkeypatch.setattr(GitState, "push", fail)
+        with pytest.raises(RuntimeError, match="offline"):
+            app.git_job({}, push=True)
+        assert app.options()["pending_sync"] == pending
+
+        def push_during_edit(*args, **kwargs):
+            app.save_config({"config": {"lookback_days": 15}})
+            return {"skipped": []}
+
+        monkeypatch.setattr(GitState, "push", push_during_edit)
+        app.git_job({}, push=True)
+        assert app.options()["pending_sync"]["config"] != pending["config"]
+        monkeypatch.setattr(GitState, "push", lambda *a, **kw: {"skipped": []})
+        app.git_job({}, push=True)
+        assert set(app.options()["pending_sync"]) == {"OPENALEX_API_KEY"}
+        ci = SimpleNamespace(repo="example/test", set_secrets=lambda pairs: {"synced": list(pairs)})
+        monkeypatch.setattr(app, "github_ci", lambda: ci)
+        app.sync_secrets_github({"keys": ["OPENALEX_API_KEY"]})
+        assert not app.options()["pending_sync"]
+
+
+def test_config_save_notice_and_concurrent_edit_with_node():
+    node = shutil.which("node")
+    if not node:
+        return
+    script = f"""
+import assert from 'node:assert/strict';
+import {{ api }} from {json.dumps((WEB / "api.js").as_uri())};
+import {{ handleSaveConfig }} from {json.dumps((WEB / "pages_admin.js").as_uri())};
+for (const legacy of [true, false]) {{
+  const state = {{
+    overview: legacy ? {{}} : {{config_pending: false}},
+    configDraft: {{topics: [{{name: 'first'}}]}}, configRevision: 'r1', configDirty: true,
+  }};
+  const actions = {{rerender() {{}}, updateNavBadges() {{}}, toast() {{}}}};
+  api.putConfig = async config => ({{config, revision: 'r2'}});
+  await handleSaveConfig({{state, actions}});
+  assert.equal(state.configDirty, false);
+  assert.equal(legacy ? state.legacyConfigPending : state.overview.config_pending, true);
+  state.configDraft.topics[0].name = 'second';
+  state.configDirty = true;
+  api.putConfig = async config => ({{config, revision: 'r3'}});
+  const saving = handleSaveConfig({{state, actions}});
+  state.configDraft.topics[0].name = 'third';
+  await saving;
+  assert.equal(state.configDirty, true);
+  assert.equal(state.configBase.topics[0].name, 'second');
+  assert.equal(state.configDraft.topics[0].name, 'third');
+  assert.equal(state.configRevision, 'r3');
+}}
+"""
+    subprocess.run([node, "--input-type=module", "-e", script], check=True)

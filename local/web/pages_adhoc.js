@@ -1126,6 +1126,10 @@ function openSaveTopicModal(record, ctx) {
     class: 'btn btn-primary btn-sm',
     onclick: async () => {
       if (saving) return;
+      if (ctx.state.configDirty || ctx.state.configBusy) {
+        ctx.actions.toast('请先保存研究方向中的改动，再添加长期方向', 'warn');
+        return;
+      }
       const direction = draft.direction.trim();
       const name = draft.name.trim();
       const id = draft.id.trim();

@@ -5,11 +5,13 @@ OPENALEX_API_KEY (free at https://openalex.org/settings/api) for reliability.
 """
 from __future__ import annotations
 
+from datetime import date, timedelta
 import logging
 import re
 
 from ..config_schema import aliased_value
 from ..http import request
+from ..issn import checked_issn
 from ..models import Paper
 from .base import Source
 
@@ -109,6 +111,7 @@ def _to_paper(w: dict, src: str) -> Paper:
 class _OpenAlexBase(Source):
     def _params(self, extra: dict) -> dict:
         p = {"per_page": int(aliased_value(self.scfg, "per_query")), **extra}
+        p["per_page"] = max(1, min(100, p["per_page"]))
         if self.scfg.get("api_key"):
             p["api_key"] = self.scfg["api_key"]
         if self.scfg.get("email"):
@@ -116,9 +119,17 @@ class _OpenAlexBase(Source):
         return p
 
     def _get(self, params: dict) -> list[dict] | None:
+        # Preserve older 101–200 result settings with two supported pages.
+        requested = min(200, int(aliased_value(self.scfg, "per_query")))
+        if requested > 100 and "page" not in params and "per_page" not in params:
+            first = self._get({**params, "page": 1})
+            if first is None or len(first) < 100:
+                return first
+            second = self._get({**params, "page": 2})
+            return (first + (second or []))[:requested]
         r = request("GET", API, params=self._params(params), timeout=25, retries=2, backoff=2)
         if r is None or r.status_code != 200:
-            log.warning("OpenAlex failed: %s", None if r is None else f"{r.status_code} {r.text[:120]}")
+            log.warning("OpenAlex failed: %s", None if r is None else r.status_code)
             return None
         try:
             return r.json().get("results", [])
@@ -140,7 +151,8 @@ class OpenAlexSource(_OpenAlexBase):
             issns = [str(v).strip() for v in raw_issns if str(v or "").strip()]
         else:
             issns = []
-        base_filter = f"from_publication_date:{self.since.isoformat()}"
+        since = date.today() - timedelta(days=self.window_days())
+        base_filter = f"from_publication_date:{since.isoformat()}"
         if issns:
             base_filter += f",primary_location.source.issn:{'|'.join(dict.fromkeys(issns))}"
         for t in topics.values():
@@ -171,31 +183,74 @@ class OpenAlexJournalSource(_OpenAlexBase):
     name = "journals"
 
     def fetch(self, topics) -> list[Paper]:
-        issns = {name: issn for name, issn in self.scfg.get("issns", {}).items() if issn}
-        self.per_journal = {f"期刊:{name}": 0 for name in issns}
+        self.warnings = []
+        self.pages = 0
+        self.per_journal = {}
+        issns = {}
+        for name, value in self.scfg.get("issns", {}).items():
+            issn = checked_issn(value)
+            if not issn:
+                self._warn(f"{name} 的 ISSN 格式或校验位错误，已跳过")
+            else:
+                issns[name] = issn
+                self.per_journal[f"期刊:{name}"] = 0
         if not issns:
+            self.failed = True
+            self._warn("没有有效的订阅期刊")
             return []
-        days = self.window_days(minimum=7)  # journals index slower
-        from datetime import date, timedelta
-        since = (date.today() - timedelta(days=days)).isoformat()
-        flt = f"primary_location.source.issn:{'|'.join(issns.values())},from_publication_date:{since}"
-        out, cursor = [], "*"
-        for _ in range(int(self.scfg.get("max_pages", 4))):
-            r = request("GET", API, params=self._params({"filter": flt, "cursor": cursor, "per_page": 200}),
-                        timeout=25, retries=2, backoff=2)
+        self.days_used = self.window_days(minimum=28 if self.cfg.get("_journal_backfill") else 7)
+        since = (date.today() - timedelta(days=self.days_used)).isoformat()
+        codes = "|".join(dict.fromkeys(issns.values()))
+        flt = f"primary_location.source.issn:{codes},from_publication_date:{since}"
+        keyed = bool(self.scfg.get("api_key"))
+        cap = max(1, int(self.scfg.get("max_pages") or 10))
+        out, cursor, scanned = [], "*", 0
+        visited = set()
+        for page in range(1, cap + 1):
+            paging = {"cursor": cursor} if keyed else {"page": page}
+            params = self._params({"filter": flt, "sort": "publication_date:desc", "per_page": 100, **paging})
+            r = request("GET", API, params=params, timeout=25, retries=2, backoff=2)
             if r is None or r.status_code != 200:
-                log.warning("OpenAlex journals failed: %s", None if r is None else r.status_code)
+                status = "请求失败" if r is None else f"HTTP {r.status_code}"
+                self._warn(f"期刊第 {page} 页{status}，结果可能不完整")
                 break
-            js = r.json()
-            for item in js.get("results", []):
+            try:
+                js = r.json()
+                items, meta = js["results"], js["meta"]
+                if not isinstance(items, list) or not isinstance(meta, dict):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                self._warn(f"期刊第 {page} 页响应异常，结果可能不完整")
+                break
+            self.pages += 1
+            scanned += len(items)
+            for item in items:
                 if not item.get("title"):
                     continue
                 out.append(_to_paper(item, "journals"))
                 loc = (item.get("primary_location") or {}).get("source") or {}
+                codes_here = {checked_issn(v) for v in loc.get("issn") or []}
                 for name, issn in issns.items():
-                    if issn.upper() in {str(v).upper() for v in (loc.get("issn") or [])}:
+                    if issn in codes_here:
                         self.per_journal[f"期刊:{name}"] += 1
-            cursor = js.get("meta", {}).get("next_cursor")
-            if not cursor:
+            total = meta.get("count")
+            known = isinstance(total, int)
+            if known and scanned >= total:
                 break
+            visited.add(cursor)
+            cursor = meta.get("next_cursor")
+            if not known and (not items or (keyed and not cursor) or (not keyed and len(items) < 100)):
+                break
+            if not items or (keyed and (not cursor or cursor in visited)):
+                self._warn(f"期刊分页提前中断，已读取 {scanned} 条")
+                break
+            if page == cap or (not keyed and page == 100):
+                count = f"{scanned}/{total}" if known else str(scanned)
+                self._warn(f"期刊达到 {page} 页上限，已读取 {count} 条。请提高页数上限或缩短回溯范围")
+                break
+        self.failed = self.pages == 0
         return out
+
+    def _warn(self, message):
+        self.warnings.append(message)
+        log.warning("%s", message)

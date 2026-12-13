@@ -239,6 +239,8 @@ def test_validate_and_weekly_and_dry_run(tmp_path, monkeypatch):
     from paper_radar.pipeline import run
     res = run(cfg, dry_run=True)
     assert res["stats"]["selected"] == 1
+    assert res["stats"]["source_selected"] == {"arxiv": 1}
+    assert res["stats"]["source_requests"] == {"arxiv": 0}
     assert res["stats"]["with_pdf"] == 1
     assert sent == []
     report = Path(res["stats"]["report"]).read_text(encoding="utf-8")

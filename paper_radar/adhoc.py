@@ -177,6 +177,9 @@ def run_adhoc_search(cfg: dict, params: dict, *, store=None, log=lambda _msg: No
     source_cfgs = {name: {**(source_cfgs.get(name) or {}), "enabled": name in names}
                    for name in dict.fromkeys([*source_cfgs, *names])}
     adhoc_cfg.update(domain=domain, lookback_days=days, sources=source_cfgs)
+    for name in ("openalex", "crossref"):
+        if name in source_cfgs:
+            source_cfgs[name]["lookback_days"] = days
     configured_issns = collect_issns(((cfg.get("sources") or {}).get("journals") or {}).get("issns"))
     active_issns = list(dict.fromkeys([
         *params["journal_issns"],

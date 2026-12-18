@@ -2596,6 +2596,12 @@ export function renderOpsView(root, ctx) {
         range ? el('span', null, range) : null,
         st.journal_days ? el('span', null, `期刊回溯 ${st.journal_days} 天，读取 ${st.journal_pages} 页`) : null,
         st.scorer ? el('span', null, st.scorer) : null,
+        st.delivery === 'missing_webhook'
+          ? el('span', { class: 'run-warning' }, '云端未收到 FEISHU_WEBHOOK，仅生成预览。请检查仓库密钥和工作流的密钥映射。')
+          : st.delivery === 'feishu' || st.pushed_cards > 0
+            ? el('span', { class: st.delivery_failed ? 'run-warning' : '' },
+              `飞书已发送 ${st.pushed_cards ?? 0} 张卡片${st.delivery_failed ? '，有投递失败' : ''}`)
+            : null,
       ),
       warnings.map((w) => el('div', { class: 'run-warning' }, w)),
       st.lookback_omitted_days > 0 ? el('div', null,
@@ -4223,23 +4229,13 @@ function renderGitHubSettingsTab(ctx) {
   );
 
   // 3. Fork / 私有库自动更新模板说明
-  const reusableTemplate = `name: Paper Radar Daily
-on:
-  schedule:
-    - cron: "30 0 * * 1"
-  workflow_dispatch:
-
-jobs:
-  radar:
-    uses: owner/paper-radar/.github/workflows/radar-reusable.yml@main
-    secrets: inherit`;
-
   const templatePanel = el('section', { class: 'panel', style: { marginTop: '14px' } },
     el('details', { class: 'tutorial-box', style: { marginTop: '0', border: 'none', padding: '0', background: 'transparent' } },
       el('summary', null, 'Fork / 私有库自动更新模板说明（radar-reusable.yml）'),
       el('p', { class: 'ops-hint', style: { margin: '8px 0' } },
-        '如需将配置与数据放在独立私有库，并直接复用上游最新代码逻辑，可在私有库的 .github/workflows/daily.yml 中引用可复用工作流：'),
-      el('pre', { class: 'job-log', style: { marginTop: '6px' } }, reusableTemplate),
+        '如需将配置与数据放在独立私有库，并直接复用上游最新代码逻辑，请将下方模板保存为私有库的 .github/workflows/daily.yml。跨账号调用时请保留逐项密钥映射。'),
+      el('a', { href: '/daily.template.yml',
+        target: '_blank', rel: 'noopener noreferrer' }, '查看完整工作流模板'),
     ),
   );
 

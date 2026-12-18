@@ -906,6 +906,8 @@ def test_upgraded_console_endpoints_over_http(console_server, state, config_path
     js = call("GET", "/pages_adhoc.js", content_type="text/javascript")
     assert js == (ROOT / "local/web/pages_adhoc.js").read_bytes()
     assert b"export " in js
+    template = call("GET", "/daily.template.yml", content_type="text/plain")
+    assert template == (ROOT / "deploy/daily.template.yml").read_bytes()
 
 
 @pytest.mark.parametrize(("file", "trigger"), [
@@ -917,3 +919,25 @@ def test_workflows_parse_as_action_yaml(file, trigger):
     document = YAML(typ="safe").load((ROOT / file).read_text(encoding="utf-8"))
     assert trigger in document["on"]
     assert document["jobs"]
+
+
+def test_deployment_passes_each_reusable_secret_explicitly():
+    yaml = YAML(typ="safe")
+    engine = yaml.load(ROOT / ".github/workflows/radar-reusable.yml")
+    caller = yaml.load(ROOT / "deploy/daily.template.yml")
+    names = engine["on"]["workflow_call"]["secrets"]
+    assert caller["jobs"]["radar"]["secrets"] == {
+        name: "${{ secrets." + name + " }}" for name in names
+    }
+
+
+def test_cloud_missing_webhook_is_preview(config_path, state, graph_paper, monkeypatch):
+    monkeypatch.setenv("FEISHU_WEBHOOK", "")
+    monkeypatch.setattr(OpenAlexSource, "fetch", lambda self, topics: [graph_paper])
+    monkeypatch.setattr(pipeline, "resolve_pdfs", lambda *args: None)
+    monkeypatch.setattr(pipeline.feishu, "send", unexpected_call)
+    stats = pipeline.run(load_config(config_path), mode="ci", dry_run=False)["stats"]
+    assert stats["delivery"] == "missing_webhook"
+    assert stats["pushed_cards"] == 0
+    assert "入选 1" in Path(stats["report"]).read_text(encoding="utf-8")
+    assert not state.seen_keys()

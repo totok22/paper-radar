@@ -24,5 +24,23 @@ jobs:
     with:
       days: ${{ inputs.days || '' }}
       dry_run: ${{ inputs.dry_run || false }}
-    # If cross-organization inheritance is unavailable, map each secret by name.
-    secrets: inherit
+    secrets:
+      FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+      FEISHU_SECRET: ${{ secrets.FEISHU_SECRET }}
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+      LLM_MODEL: ${{ secrets.LLM_MODEL }}
+      S2_API_KEY: ${{ secrets.S2_API_KEY }}
+      OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+      OPENALEX_EMAIL: ${{ secrets.OPENALEX_EMAIL }}
+      EMBED_API_KEY: ${{ secrets.EMBED_API_KEY }}
+      EMBED_BASE_URL: ${{ secrets.EMBED_BASE_URL }}
+      EMBED_MODEL: ${{ secrets.EMBED_MODEL }}
+      UNPAYWALL_EMAIL: ${{ secrets.UNPAYWALL_EMAIL }}
+      CORE_API_KEY: ${{ secrets.CORE_API_KEY }}
+      ZOTERO_ID: ${{ secrets.ZOTERO_ID }}
+      ZOTERO_KEY: ${{ secrets.ZOTERO_KEY }}
+      FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+      FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+      FEISHU_RECEIVE_ID: ${{ secrets.FEISHU_RECEIVE_ID }}
+      FEISHU_RECEIVE_ID_TYPE: ${{ secrets.FEISHU_RECEIVE_ID_TYPE }}

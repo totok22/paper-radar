@@ -349,6 +349,9 @@ def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool, *, mode: str = "
         )
 
     if preview:
+        if not dry_run:
+            stats["delivery"] = "missing_webhook"
+            log.warning("云端未收到 FEISHU_WEBHOOK，仅生成预览。请检查仓库密钥和工作流的 secrets 映射。")
         out = f"{cfg.get('report_dir', 'reports')}/{today}.feishu.json"
         with open(out, "w", encoding="utf-8") as f:
             json.dump(cards, f, ensure_ascii=False, indent=1)

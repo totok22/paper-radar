@@ -1328,6 +1328,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "论文 PDF 尚未下载")
             self.send_pdf(pdf)
             return
+        if path == "/daily.template.yml":
+            template = WEB.parents[1] / "deploy" / "daily.template.yml"
+            self.send_data(template.read_bytes(), "text/plain; charset=utf-8", headers={"Cache-Control": "no-store"})
+            return
         if path == "/favicon.ico":
             self.send_data(b"", "image/x-icon", status=204)
             return

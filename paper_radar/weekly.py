@@ -43,7 +43,7 @@ def render_md(grouped, date_str: str, days: int) -> str:
     return "\n".join(lines)
 
 
-def build_card(grouped, date_str: str, days: int, versions=None) -> dict | None:
+def build_card(grouped, date_str: str, days: int, versions=None, *, top_n=8) -> dict | None:
     blocks = []
     total = 0
     for direction, rows in grouped.items():
@@ -51,10 +51,10 @@ def build_card(grouped, date_str: str, days: int, versions=None) -> dict | None:
             continue
         total += len(rows)
         bits = [f"**{direction}（{len(rows)}）**"]
-        for row in rows[:8]:
+        for row in rows[:top_n]:
             bits.append(f"- [{row['title']}]({row['link']}) · {row['score'] * 10:.1f}")
-        if len(rows) > 8:
-            bits.append(f"- …另有 {len(rows) - 8} 篇，见周报文件")
+        if len(rows) > top_n:
+            bits.append(f"- …另有 {len(rows) - top_n} 篇，见周报文件")
         blocks.append("\n".join(bits))
     if versions:
         blocks.append("**预印本正式发表**\n" + "\n".join(
@@ -76,7 +76,7 @@ def build_card(grouped, date_str: str, days: int, versions=None) -> dict | None:
 def maybe_weekly(cfg: dict, store, topics, dry_run: bool, version_changes=None) -> dict | None:
     wcfg = cfg.get("weekly") or {}
     weekday = int(wcfg.get("weekday", 0))
-    if weekday < 0:
+    if wcfg.get("enabled") is False or weekday < 0:
         return None
     today = datetime.now(ZoneInfo("Asia/Shanghai"))
     if today.weekday() != weekday:
@@ -100,7 +100,7 @@ def maybe_weekly(cfg: dict, store, topics, dry_run: bool, version_changes=None) 
     outdir.mkdir(parents=True, exist_ok=True)
     path = outdir / f"weekly-{date_str}.md"
     path.write_text(text, encoding="utf-8")
-    card = build_card(grouped, date_str, days, versions)
+    card = build_card(grouped, date_str, days, versions, top_n=max(1, min(50, int(wcfg.get("top_n", 8)))))
     stats = {"report": str(path), "papers": sum(len(v) for v in grouped.values()), "pushed": 0}
     fs = cfg.get("feishu") or {}
     if card and not dry_run and fs.get("webhook"):

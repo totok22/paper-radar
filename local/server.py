@@ -1,6 +1,7 @@
 """Paper Radar console served only on the loopback interface."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -10,7 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from copy import copy
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -101,6 +102,8 @@ class Console:
         self.settings = self.cache / "console.json"
         self.local_lock = self.cache / "console.lock"
         self.editor = ConfigEditor(self.config_path, self.state_lock)
+        if self.config_path.name == "config.yaml" and self.editor.upgrade_starter(data):
+            self._record_changes(changed=["config"])
         self.secrets = SecretsStore(self.root)
         self.adhoc = AdhocStore(self.cache, self.local_lock)
         self._gh_cache = {"at": 0.0, "data": None}
@@ -270,15 +273,53 @@ class Console:
             data["github_checked"] = True
         return data
 
-    def _record_changes(self, *, changed=(), cleared=(), completed=None):
+    def _config_signature(self):
+        cfg, _ = self.editor.load()
+        visible = self.editor.public(cfg)
+        visible["watchlist"] = cfg.get("watchlist") or {}
+        weekly = visible.setdefault("weekly", {})
+        weekly.setdefault("enabled", weekly.get("weekday", 0) >= 0)
+        # Empty editor sections and YAML formatting are not user edits.
+        def compact(value):
+            if isinstance(value, dict):
+                return {k: v for k, item in value.items() if (v := compact(item)) not in ({}, [], "")}
+            return value
+        raw = json.dumps(compact(visible), sort_keys=True, ensure_ascii=False, default=str)
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    @contextmanager
+    def track_config_edit(self):
+        before = self._config_signature()
+        yield
+        after = self._config_signature()
+        if before != after:
+            self._record_changes(config_edit=(before, after))
+
+    def _record_changes(self, *, changed=(), cleared=(), completed=None, config_edit=None, pushed_config=None):
         # Keep only opaque change IDs in the workspace cache. An older job
         # must not acknowledge edits made while it was running.
         with file_lock(self.local_lock):
             opts = self.options()
             pending = opts.setdefault("pending_sync", {})
+            if config_edit:
+                before, after = config_edit
+                if "config" not in pending:
+                    opts["config_sync_base"] = before
+                if opts.get("config_sync_base") == after:
+                    pending.pop("config", None)
+                    opts.pop("config_sync_base", None)
+                else:
+                    pending["config"] = uuid4().hex
             for key, version in (completed or {}).items():
                 if pending.get(key) == version:
                     pending.pop(key, None)
+                    if key == "config":
+                        opts.pop("config_sync_base", None)
+            # An edit during push can even undo the original change. Compare
+            # against the just-published snapshot, not the previous baseline.
+            if pushed_config is not None and self._config_signature() != pushed_config:
+                opts["config_sync_base"] = pushed_config
+                pending.setdefault("config", uuid4().hex)
             for key in cleared:
                 pending.pop(key, None)
             for key in changed:
@@ -286,10 +327,10 @@ class Console:
             atomic_write(self.settings, format_state(self.settings.name, opts))
 
     def save_config(self, body):
-        before = self.config_path.read_bytes()
-        result = self.editor.save(body.get("config"), body.get("revision"))
-        if self.config_path.read_bytes() != before:
-            self._record_changes(changed=["config"])
+        with self.track_config_edit():
+            result = self.editor.save(body.get("config"), body.get("revision"))
+        pending = self.options().get("pending_sync", {})
+        result["config_pending"] = "config" in pending or "manifest" in pending
         return result
 
     def save_secrets(self, body):
@@ -306,15 +347,12 @@ class Console:
             if not isinstance(library_id, str) or not re.fullmatch(r"[0-9]*", library_id.strip()):
                 raise ConfigError("Zotero 文献库 ID 须为数字")
         previous = self.secrets.read_dotenv()
-        config_before = self.config_path.read_bytes() if zotero else None
-        with self.editor.edit_zotero_web(zotero):
+        with self.track_config_edit(), self.editor.edit_zotero_web(zotero):
             if values or clear:
                 self.secrets.save(values, clear)
         current = self.secrets.read_dotenv()
         edited = {k for k in SPEC_BY_KEY if previous.get(k) != current.get(k)}
         changed = {k for k in edited if current.get(k)}
-        if zotero and self.config_path.read_bytes() != config_before:
-            changed.add("config")
         if edited or changed:
             self._record_changes(changed=changed, cleared=edited - changed)
         return self.secrets_status(include_github=False)
@@ -335,7 +373,7 @@ class Console:
         else:
             keys = list(SPEC_BY_KEY)
         pending = self.options().get("pending_sync", {})
-        effective = self.secrets.effective_values()
+        effective = self.secrets.read_dotenv() if body.get("saved_only") else self.secrets.effective_values()
         pairs = {k: effective[k] for k in keys if effective.get(k)}
         if not pairs:
             raise ConfigError("本机还没有已保存的密钥可同步，请先填写并保存")
@@ -344,6 +382,8 @@ class Console:
 
         def work(log):
             ci = workspace.github_ci()
+            if body.get("repository") and body["repository"] != ci.repo:
+                raise ConfigError("关联仓库已变化，请重新查看推送内容")
             log(f"正在向 {ci.repo} 同步 {len(pairs)} 项 GitHub Actions Secrets")
             result = ci.set_secrets(pairs)
             workspace._record_changes(completed={k: pending[k] for k in result["synced"] if k in pending})
@@ -444,8 +484,11 @@ class Console:
             status = {}
         workspace = next((entry for entry in self.workspaces.list() if entry["is_active"]), None)
         pending = opts.get("pending_sync", {})
+        saved = self.secrets.read_dotenv()
         return {**status, **self.running_identity,
-                "config_pending": "config" in pending,
+                "saved_secret_keys": [k for k in SPEC_BY_KEY if saved.get(k)],
+                "pending_secret_keys": [k for k in SPEC_BY_KEY if k in pending and saved.get(k)],
+                "config_pending": "config" in pending or "manifest" in pending,
                 "feedback_pending": "feedback" in pending,
                 "secrets_pending": any(k in SPEC_BY_KEY for k in pending), "last_run": runs[0] if runs else None,
                 "manifest_at": read_state(self.data / "zotero_manifest.json").get("generated_at"),
@@ -711,7 +754,7 @@ class Console:
                 manifest = zotero_sync.sync(cfg, workspace.data / "zotero_manifest.json", options)
             workspace.option("zotero_checked_at", now())
             if body:
-                workspace._record_changes(changed=["config"])
+                workspace._record_changes(changed=["manifest"])
             return {"records": len(manifest["records"]), "topics": len(manifest["seeds"]),
                     "manifest_at": manifest["generated_at"]}
 
@@ -756,9 +799,8 @@ class Console:
                 if not isinstance(body[key], str) or not body[key].strip():
                     raise ConfigError(f"{key} 须为非空字符串")
                 draft[key] = body[key].strip()
-        result = self.editor.add_topic(draft)
-        self._record_changes(changed=["config"])
-        return result
+        with self.track_config_edit():
+            return self.editor.add_topic(draft)
 
     def fetch(self, body):
         keys = _array(body.get("keys", []), "论文 key", maximum=100)
@@ -944,9 +986,11 @@ class Console:
                 return workspace._pull(log, code=body.get("code") is True)
             log("推送配置、反馈、脱敏清单和本地运行状态")
             pending = workspace.options().get("pending_sync", {})
+            snapshot = workspace._config_signature()
             result = workspace.git.push("radar: sync local console", data_dir=workspace.data)
-            completed = {"feedback"} if result["skipped"] else {"config", "feedback"}
-            workspace._record_changes(completed={k: pending[k] for k in completed if k in pending})
+            completed = {"feedback"} if result["skipped"] else {"config", "feedback", "manifest"}
+            workspace._record_changes(completed={k: pending[k] for k in completed if k in pending},
+                                      pushed_config=snapshot if "config" in completed else None)
             with workspace.store() as store:
                 workspace._prune_deleted_papers(store)
             if result["skipped"]:
@@ -1248,6 +1292,10 @@ class Handler(BaseHTTPRequestHandler):
                 include_github=(query.get("cloud", ["1"])[0] != "0"),
                 force_github=(query.get("refresh", ["0"])[0] == "1"),
             ),
+            "/api/config/preset": lambda: {
+                "config": ConfigEditor.public(ConfigEditor.yaml().load(WEB.parents[1] / "config.example.yaml")),
+                "cases": read_state(WEB.parents[1] / "scripts/eval.example.json")["cases"],
+            },
             "/api/eval-cases": app.eval_cases,
             "/api/workspaces": app.workspace_list, "/api/github/accounts": app.github_accounts,
             "/api/search/adhoc": lambda: {"searches": app.adhoc.list()},
@@ -1346,8 +1394,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(action(unquote(match[1]), body))
             return
         if path == "/api/watchlist":
-            app.editor.watchlist(body)
-            app._record_changes(changed=["config"])
+            with app.track_config_edit():
+                app.editor.watchlist(body)
             self.send_json(app.watchlist())
             return
         if path == "/api/export":

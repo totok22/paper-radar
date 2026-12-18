@@ -9,9 +9,9 @@ from pathlib import Path
 
 from ruamel.yaml import YAML
 
-from paper_radar.config_schema import normalize_config
+from paper_radar.config_schema import normalize_config, source_options
 from paper_radar.issn import checked_issn
-from paper_radar.state import atomic_write, file_lock
+from paper_radar.state import atomic_write, file_lock, read_state
 from paper_radar.validate import ConfigError, validate_config
 
 FIELDS = ("lookback_days", "domain", "topics", "schedule", "ranking", "llm", "feishu", "pdf",
@@ -119,11 +119,42 @@ class ConfigEditor:
                 visible[key] = {field: value[field] for field in allowed if field in value}
         sources = cfg.get("sources") or {}
         visible["sources"] = {
-            source: {field: (sources.get(source) or {})[field]
-                     for field in fields if field in (sources.get(source) or {})}
+            source: {field: value for field, value in source_options(source, sources.get(source) or {}).items()
+                     if field in fields}
             for source, fields in SOURCE_FIELDS.items()
         }
         return _plain(visible)
+
+    def upgrade_starter(self, data_dir):
+        """Replace untouched 0.4.5 example sections once, never a user's own research profile."""
+        local = Path(__file__).resolve().parent
+        with file_lock(self.lock_path):
+            cfg, _ = self.load()
+            topics = cfg.get("topics")
+            if not isinstance(topics, list) or (topics and (not isinstance(topics[0], dict) or topics[0].get("id") != "main_topic_1")):
+                return False
+            previous = self.yaml().load(local / "starter_045.yaml")
+            if topics != previous["topics"] and not (
+                topics == [] and cfg.get("domain") == previous["domain"]
+                and cfg.get("sources") == previous["sources"]
+            ):
+                return False
+            defaults = self.yaml().load(local.parent / "config.example.yaml")
+            cfg["topics"] = defaults["topics"]
+            for name in ("domain", "ranking", "weekly"):
+                if name not in cfg or cfg[name] == previous[name]:
+                    cfg[name] = defaults[name]
+            sources = cfg.setdefault("sources", {})
+            for name, original in previous["sources"].items():
+                if name not in sources or sources[name] == original:
+                    sources[name] = defaults["sources"][name]
+            _validated_warnings(cfg)
+            examples = data_dir / "eval_set.json"
+            if not examples.exists() or read_state(examples) == {"cases": []}:
+                template = local.parent / "scripts/eval.example.json"
+                atomic_write(examples, template.read_text(encoding="utf-8"))
+            atomic_write(self.path, self._dump(cfg))
+            return True
 
     def get(self):
         cfg, revision = self.load()
@@ -215,7 +246,9 @@ class ConfigEditor:
                             raise ConfigError(f"请检查 {name} 的 ISSN 格式和末位校验码")
                 for key in editable:
                     if key in sources[source]:
-                        _assign(current, key, sources[source][key])
+                        for name, value in source_options(source, {key: sources[source][key]}).items():
+                            if name == key or name in current:
+                                _assign(current, name, value)
             warnings = _validated_warnings(cfg)
             cron = (cfg.get("schedule") or {}).get("cron")
             workflow = None

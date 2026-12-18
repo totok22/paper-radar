@@ -567,3 +567,32 @@ def test_read_changelog_and_api_endpoint(tmp_path, monkeypatch):
     reg = WorkspaceRegistry(ws_cfg, tmp_path / "ws_reg.json")
     assert reg.list()[0]["remote_url"] == "https://github.com/totok22/paper-radar-data.git"
 
+
+def test_check_update_detects_external_code_change_without_data_false_positive(repositories):
+    checkout = repositories["checkout"]
+
+    initial = update.check_update("stable", root=checkout)
+    assert initial["restart_required"] is False
+    assert initial["requirements_changed"] is False
+
+    # Data/config-only commits on disk must not ask for a console restart.
+    (checkout / "config.yaml").write_text("lookback_days: 5\n", encoding="utf-8")
+    _commit(checkout, "update personal config")
+    after_data = update.check_update("stable", root=checkout)
+    assert after_data["restart_required"] is False
+    assert after_data["requirements_changed"] is False
+
+    # Code commits outside the console's own update job must flag restart_required.
+    (checkout / "paper_radar/extra.py").write_text("FLAG = 1\n", encoding="utf-8")
+    _commit(checkout, "external code update")
+    after_code = update.check_update("stable", root=checkout)
+    assert after_code["restart_required"] is True
+    assert after_code["requirements_changed"] is False
+
+    # Requirements changes also set requirements_changed.
+    (checkout / "requirements.txt").write_text("pyyaml\nrequests\n", encoding="utf-8")
+    _commit(checkout, "external dependency update")
+    after_reqs = update.check_update("stable", root=checkout)
+    assert after_reqs["restart_required"] is True
+    assert after_reqs["requirements_changed"] is True
+

@@ -1,2 +1,2 @@
-"""paper-radar: daily high-quality paper discovery + Feishu push."""
-__version__ = "0.4.5"
+"""Paper Radar discovery, ranking, and delivery for local and cloud workspaces."""
+__version__ = "0.4.6"

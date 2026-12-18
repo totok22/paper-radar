@@ -50,6 +50,24 @@ def _normalize_topic(topic: dict) -> None:
     topic["extra_queries"] = [query for query in extras if query and query != primary]
 
 
+# The console and older data repositories used different source option names.
+_SOURCE_KEYS = {
+    "arxiv": {"categories": "full_categories", "filtered_categories": "keyword_categories",
+              "category_keywords": "keywords"},
+    "semantic_scholar": {"per_seed_limit": "limit"},
+}
+
+
+def source_options(name, section):
+    options = dict(section)
+    for field, runtime in _SOURCE_KEYS.get(name, {}).items():
+        if field in options:
+            options[runtime] = options[field]
+        elif runtime in options:
+            options[field] = options[runtime]
+    return options
+
+
 def normalize_config(cfg: dict) -> dict:
     """Return a copy with canonical keys filled in while preserving other options."""
     cfg = deepcopy(cfg)
@@ -79,6 +97,9 @@ def normalize_config(cfg: dict) -> dict:
     sources = cfg.get("sources") or {}
     if isinstance(sources, dict):
         cfg["sources"] = sources
+        for name in _SOURCE_KEYS:
+            if isinstance(sources.get(name), dict):
+                sources[name] = source_options(name, sources[name])
         for name, key in (("openalex", "per_query"), ("deepseek_search", "queries_per_topic")):
             section = sources.get(name) or {}
             if isinstance(section, dict):

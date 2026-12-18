@@ -532,8 +532,8 @@ function renderOverview() {
     btnGlobalSync.title = noRemote
       ? '纯本地模式（未连接 Git 仓库）'
       : isLocal
-        ? '当前为纯本地模式，点击仍可手动推送配置'
-        : '将本地配置、Zotero 清单与论文反馈推送到 GitHub（不推送代码）';
+        ? '当前为纯本地模式，可手动选择推送内容'
+        : '一次推送配置、记录和选中的 GitHub Secrets';
   }
 
   if (state.errors.overview && !ov) {
@@ -670,7 +670,7 @@ function renderSaveNotice() {
   const configPending = overview?.config_pending ?? state.legacyConfigPending;
   const pending = connected && (configPending || overview.feedback_pending);
   const secretChanges = hasSecretChanges(state);
-  btnGlobalSync?.classList.toggle('needs-push', Boolean(pending && !state.configDirty));
+  btnGlobalSync?.classList.toggle('needs-push', Boolean(pending || (connected && overview.secrets_pending)));
   const rows = [];
   const add = (text, label, onClick, disabled = false) => {
     rows.push({ text, label, onClick, disabled });
@@ -683,22 +683,17 @@ function renderSaveNotice() {
   if (state.configDirty) {
     add(connected ? '配置有改动，保存后可推送到云端' : '配置尚未保存',
       '保存配置', () => handleSaveConfig({ state, actions }), state.configBusy);
-  } else if (pending && !state.configDirty) {
-    const what = overview.feedback_pending ? (configPending ? '配置和反馈' : '反馈') : '配置';
-    add(what + (oldServer ? '已保存到本机，请推送配置并重启控制台' : '已保存到本机，云端待更新'), pushing ? '推送中…' : '推送配置', gitSync, pushing);
   }
   if (secretsPage && secretChanges) {
-    add('设置有改动，请先保存到本机', '保存到本机',
+    add('密钥与接口设置有改动，请先保存到本机', '保存到本机',
       () => document.getElementById('save-local-secrets')?.click(), state.secretsSaving);
-  } else if (connected && overview.secrets_pending && !secretChanges) {
-    add('密钥设置已保存，需单独同步到 GitHub', syncing ? '同步中…' : '前往同步', async () => {
-      if (!state.secrets) await loadSecrets();
-      state.settingsSubtab = 'secrets';
-      navigate('settings');
-      const target = document.getElementById('sync-github-secrets');
-      target?.scrollIntoView({ block: 'center' });
-      target?.focus({ preventScroll: true });
-    }, syncing);
+  }
+  const waiting = [];
+  if (pending && !state.configDirty) waiting.push(overview.feedback_pending ? (configPending ? '配置和反馈' : '反馈') : '配置');
+  if (connected && overview.secrets_pending && !secretChanges) waiting.push('密钥与接口设置');
+  if (waiting.length) {
+    add(waiting.join('、') + '已保存到本机，云端待更新' + (oldServer ? '，请重启控制台' : ''),
+      pushing || syncing ? '推送中…' : '推送到云端', showCloudPush, pushing || syncing);
   }
   // Avoid replacing focused buttons during background polling and typing.
   const signature = JSON.stringify(rows);
@@ -1664,13 +1659,23 @@ function isCodeUpdateJob(job) {
 }
 
 function pendingCodeUpdate() {
+  const running = state.overview?.commit;
+  const installed = state.updateCheck?.installed_commit;
   const result = state.codeUpdateResult || state.jobs.find((job) =>
     (isCodeUpdateJob(job) || job.kind === 'git_pull') && job.result?.restart_required)?.result;
-  if (!result?.revision) return null;
-  const installed = state.updateCheck?.installed_commit;
-  if (installed && installed !== result.revision) return null;
-  const running = state.overview?.commit;
-  return result.dependencies_installed === false || (running && !result.revision.startsWith(running)) ? result : null;
+  if (result?.revision && (!installed || installed === result.revision)) {
+    if (result.dependencies_installed === false || (running && !result.revision.startsWith(running))) {
+      return result;
+    }
+  }
+  if (state.updateCheck?.restart_required && installed && running && !installed.startsWith(running)) {
+    return {
+      revision: installed,
+      restart_required: true,
+      requirements_changed: Boolean(state.updateCheck.requirements_changed),
+    };
+  }
+  return null;
 }
 
 function handleJobTransitions(latestJobs) {
@@ -1895,22 +1900,80 @@ async function gitPull(code = false) {
   }
 }
 
-async function gitSync() {
-  if (state.configDirty) {
-    toast('请先保存配置，再推送到云端', 'warn');
-    return;
-  }
-  if (btnGlobalSync.disabled || state.jobs.some(j => j.kind === 'git_sync' && isJobActive(j))) return;
-  btnGlobalSync.disabled = true;
+async function showCloudPush() {
+  const workspace = state.secretsDraft;
+  let ov;
   try {
-    const job = await api.postGitSync();
-    trackJobs([job]);
-    toast('已启动推送配置与反馈到 GitHub', 'ok');
+    ov = await api.getOverview();
   } catch (err) {
-    toast(`推送配置到云端失败：${err.message}`, 'err');
-  } finally {
-    btnGlobalSync.disabled = false;
+    return toast(`无法读取推送状态：${err.message}`, 'err');
   }
+  if (state.secretsDraft !== workspace) return;
+  const repo = parseGitRepoLink(ov.remote_url);
+  const pending = new Set(ov.pending_secret_keys || []);
+  const configPending = (ov.config_pending ?? state.legacyConfigPending) || ov.feedback_pending;
+  const busy = state.jobs.some(j => ['git_sync', 'github_secrets'].includes(j.kind) && isJobActive(j));
+  const dirty = hasSecretChanges(state);
+  const config = el('input', {
+    type: 'checkbox', checked: !state.configDirty && (configPending || !pending.size),
+    disabled: state.configDirty, onchange: refresh,
+  });
+  const keys = (ov.saved_secret_keys || []).map(key => el('input', {
+    type: 'checkbox', value: key, checked: pending.has(key) && !dirty && repo?.isGitHub,
+    disabled: dirty || !repo?.isGitHub, onchange: refresh,
+  }));
+  const selected = () => keys.filter(k => !k.disabled && k.checked).map(k => k.value);
+  const allSecrets = el('input', {
+    type: 'checkbox', disabled: dirty || !repo?.isGitHub || !keys.length,
+    onchange: () => {
+      for (const key of keys) key.checked = allSecrets.checked;
+      refresh();
+    },
+  });
+  const summary = el('p', { class: 'panel-desc' });
+  const submit = el('button', {
+    type: 'button', class: 'btn btn-primary btn-sm',
+    onclick: async () => {
+      if (state.secretsDraft !== workspace) return closeModal();
+      const names = selected();
+      closeModal();
+      const start = async (label, request) => {
+        try {
+          const job = await request;
+          if (state.secretsDraft === workspace) trackJobs([job]);
+        } catch (err) {
+          toast(`${label}推送失败：${err.message}`, 'err');
+        }
+      };
+      toast('已提交推送，完成后将更新提醒', 'ok');
+      if (config.checked) start('配置与记录', api.postGitSync());
+      if (names.length) start('密钥与接口设置', api.syncSecretsGitHub(names, repo.label));
+    },
+  }, busy ? '推送中…' : '推送所选内容');
+  function refresh() {
+    const names = selected();
+    allSecrets.checked = names.length > 0 && names.length === keys.length;
+    allSecrets.indeterminate = names.length > 0 && names.length < keys.length;
+    submit.disabled = busy || !ov.remote_url || (!config.checked && !names.length);
+    summary.textContent = dirty ? '请先保存密钥与接口设置。'
+      : !repo?.isGitHub ? '关联 GitHub 仓库后可推送本机保存的密钥与接口设置。'
+      : !ov.saved_secret_keys ? '重启控制台后可一并推送密钥。'
+      : names.length ? `将更新 ${names.join('、')}。同名项会被覆盖，未选项保持不变。`
+      : '未选择密钥。仅列出保存在本机工作空间的非空项。';
+  }
+  refresh();
+  openModal('推送到云端', el('div', { class: 'panel-stack cloud-push' },
+    el('p', null, ov.remote_url ? `目标仓库 ${repo?.label || ov.remote_url}` : '当前工作空间未关联仓库，仅在本机使用时保存即可。'),
+    el('section', { class: 'panel' },
+      el('label', null, config, el('strong', null, '配置与记录')),
+      el('p', { class: 'panel-desc' }, state.configDirty ? '请先保存配置。' :
+        '研究方向、期刊订阅、检索源、排序、摘要偏好和运行计划，以及 Zotero 清单、论文推送与删除记录、反馈和运行历史会写入仓库。')),
+    el('section', { class: 'panel' },
+      el('label', null, allSecrets, el('strong', null, '密钥与接口设置 · GitHub Secrets')), summary,
+      keys.length ? el('details', null,
+        el('summary', null, `逐项选择（本机已保存 ${keys.length} 项）`),
+        keys.map(input => el('label', null, input, input.value))) : null),
+  ), [submit], { cancelLabel: '取消' });
 }
 
 // ---------- Router & Init ----------
@@ -2020,7 +2083,7 @@ const actions = {
   restartConsole,
   pendingCodeUpdate,
   gitPull,
-  gitSync,
+  showCloudPush,
 };
 
 function handleContextMenuKeydown(e) {
@@ -2111,7 +2174,7 @@ function bindGlobalEvents() {
 
   btnGlobalJobs.addEventListener('click', () => showTaskHistory());
   btnGlobalPull.addEventListener('click', () => gitPull(false));
-  btnGlobalSync.addEventListener('click', () => gitSync());
+  btnGlobalSync.addEventListener('click', showCloudPush);
 
   modalCloseBtn.addEventListener('click', closeModal);
   modalBackdrop.addEventListener('close', closeModal);

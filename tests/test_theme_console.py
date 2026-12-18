@@ -939,3 +939,89 @@ for (const legacy of [true, false]) {{
 }}
 """
     subprocess.run([node, "--input-type=module", "-e", script], check=True)
+
+
+def test_reverted_config_clears_only_its_own_reminder(tmp_path):
+    from contextlib import closing
+    from local.server import Console
+    from scripts.init_workspace import init_workspace
+
+    init_workspace(tmp_path, local_only=True)
+    with closing(Console(tmp_path / "config.yaml")) as app:
+        app._record_changes(changed=["feedback", "LLM_MODEL"])
+        draft = app.editor.get()["config"]
+        draft["sources"]["journals"]["enabled"] = False
+        assert app.save_config({"config": draft})["config_pending"]
+        draft["sources"]["journals"]["enabled"] = True
+        assert not app.save_config({"config": draft})["config_pending"]
+        assert set(app.options()["pending_sync"]) == {"feedback", "LLM_MODEL"}
+        assert not app.save_config({"config": draft})["config_pending"]
+
+
+def test_legacy_sources_are_editable_and_used_by_search(tmp_path):
+    from local.config_edit import ConfigEditor
+    from paper_radar.config import load_config
+    from paper_radar.sources.arxiv import ArxivSource
+
+    path = _write_minimal_config(tmp_path)
+    with path.open("a") as f:
+        f.write("sources:\n  arxiv:\n    full_categories: [cs.RO]\n    keyword_categories: [cs.AI]\n"
+                "    keywords: [driving]\n  semantic_scholar:\n    limit: 80\n")
+    editor = ConfigEditor(path, tmp_path / "lock")
+    sources = editor.get()["config"]["sources"]
+    assert sources["arxiv"]["categories"] == ["cs.RO"]
+    assert sources["semantic_scholar"]["per_seed_limit"] == 80
+    sources["arxiv"].update(categories=["cs.SY"], category_keywords=["planning"])
+    sources["semantic_scholar"]["per_seed_limit"] = 30
+    editor.save({"sources": sources})
+    cfg = load_config(path)
+    assert cfg["sources"]["semantic_scholar"]["limit"] == 30
+    queries = ArxivSource(cfg["sources"]["arxiv"], cfg).build_queries()
+    assert queries[0] == "cat:cs.SY"
+    assert "planning" in queries[1]
+
+
+def test_edit_back_during_push_keeps_pending_until_synced(tmp_path, monkeypatch):
+    from contextlib import closing
+    from local.server import Console
+    from scripts.init_workspace import init_workspace
+
+    init_workspace(tmp_path, local_only=True)
+    with closing(Console(tmp_path / "config.yaml")) as app:
+        monkeypatch.setattr(app.jobs, "submit", lambda kind, fn, **kw: fn(lambda _: None))
+        app.save_config({"config": {"lookback_days": 8}})
+
+        def push(*args, **kwargs):
+            app.save_config({"config": {"lookback_days": 3}})
+            return {"skipped": []}
+
+        monkeypatch.setattr(type(app.git), "push", push)
+        app.git_job({}, push=True)
+        assert "config" in app.options()["pending_sync"]
+        assert not app.save_config({"config": {"lookback_days": 8}})["config_pending"]
+
+
+def test_cloud_push_only_sends_selected_saved_values(tmp_path, monkeypatch):
+    from contextlib import closing
+    from types import SimpleNamespace
+    from local.server import Console
+
+    sent = {}
+    monkeypatch.setenv("OPENALEX_API_KEY", "environment-only")
+    with closing(Console(_write_minimal_config(tmp_path))) as app:
+        monkeypatch.setattr(app.jobs, "submit", lambda kind, fn, **kw: fn(lambda _: None))
+        ci = SimpleNamespace(repo="example/demo", set_secrets=lambda pairs: sent.update(pairs) or {"synced": list(pairs)})
+        monkeypatch.setattr(app, "github_ci", lambda: ci)
+        app.secrets.save({"LLM_MODEL": "demo", "LLM_API_KEY": "other"}, [])
+        app.sync_secrets_github({"keys": ["LLM_MODEL", "OPENALEX_API_KEY"], "saved_only": True,
+                                 "repository": "example/demo"})
+        assert sent == {"LLM_MODEL": "demo"}
+
+
+def test_weekly_respects_console_options():
+    from paper_radar.weekly import build_card, maybe_weekly
+
+    assert maybe_weekly({"weekly": {"enabled": False}}, None, {}, True) is None
+    rows = [{"title": str(i), "link": "https://example.org", "score": 1} for i in range(3)]
+    card = build_card({"group": rows}, "2026-12-18", 7, top_n=1)
+    assert "另有 2 篇" in json.dumps(card, ensure_ascii=False)

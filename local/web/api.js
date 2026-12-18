@@ -169,6 +169,7 @@ export const api = {
     method: 'POST',
     body: JSON.stringify(key ? { key } : {}),
   }),
+  getResearchPreset: () => requestJson('/api/config/preset'),
   getConfig: () => requestJson('/api/config'),
   putConfig: (config, revision) => requestJson('/api/config', {
     method: 'PUT',
@@ -229,9 +230,9 @@ export const api = {
     method: 'POST',
     body: JSON.stringify({ webhook, secret }),
   }),
-  syncSecretsGitHub: (keys = null) => requestJson('/api/secrets/sync-github', {
+  syncSecretsGitHub: (keys, repository) => requestJson('/api/secrets/sync-github', {
     method: 'POST',
-    body: JSON.stringify(keys ? { keys } : {}),
+    body: JSON.stringify({ keys, repository, saved_only: true }),
   }),
   getEvalCases: () => requestJson('/api/eval-cases'),
   saveEvalCases: (cases) => requestJson('/api/eval-cases', {
@@ -569,7 +570,7 @@ export function jobKindLabel(kind) {
     run: '雷达运行',
     eval: '规则自检',
     git_pull: '拉取云端数据',
-    git_sync: '推送配置到云端',
+    git_sync: '推送配置与记录',
     git_update: '更新控制台代码',
     git_update_deps: '安装更新依赖',
     schedule: '本机定时设置',

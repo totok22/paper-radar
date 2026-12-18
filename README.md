@@ -5,7 +5,7 @@
 ![python](https://img.shields.io/badge/python-3.12-blue)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-按自定义研究方向定时或按需检索最新学术论文的开源工具：支持本地网页阅读、PDF 下载与 Zotero 去重，也可通过飞书群消息推送中文摘要卡片。支持 **macOS / Windows / Ubuntu**，内置通用配置模板，不限学科领域。
+按自定义研究方向定时或按需检索最新学术论文的开源工具：支持本地网页阅读、PDF 下载与 Zotero 去重，也可通过飞书群消息推送中文摘要卡片。支持 **macOS / Windows / Ubuntu**，内置自动驾驶课题组配置，可自行调整学科领域。
 
 ## 选择你的使用方式
 
@@ -21,7 +21,7 @@
 
 ## 快速上手
 
-克隆公开主分支后，可以直接使用 `config.yaml` 里的研究方向和检索设置。收件箱从空白开始。想从通用配置开始，可以使用 [config.example.yaml](config.example.yaml)。
+克隆公开主分支后，可以直接使用 `config.yaml` 里的研究方向和检索设置。收件箱从空白开始。新建独立数据工作空间时会自动载入 [config.example.yaml](config.example.yaml)。
 
 ### 方式 1：纯云端定时（无需在本机安装环境）
 
@@ -29,7 +29,7 @@
 
 1. **新建私有仓库**：在 GitHub 点击 **New repository**，勾选 **Private**，不要勾选 README 或其它模板文件。
 2. **添加两个文件**（直接在 GitHub 网页点 **Add file → Create new file**）：
-   - `config.yaml`：复制 [config.example.yaml](config.example.yaml) 的内容，按你的研究方向修改 `sources.arxiv.categories`（arXiv 学科分类）和 `topics`（研究子方向）。
+   - `config.yaml`：复制 [config.example.yaml](config.example.yaml) 的内容，可直接使用内置的期刊和研究方向。
    - `.github/workflows/daily.yml`：复制 [deploy/daily.template.yml](deploy/daily.template.yml) 的内容。如需固定程序版本，把 `@main` 和 `with.engine_ref` 都指向同一个 Git 标签或提交。
 3. **开启工作流写入权限**：进入私有仓库 **Settings → Actions → General → Workflow permissions**，选择 **Read and write permissions** 并点击 **Save**（定时任务需要将运行记录和报告提交回你的仓库）。
 4. **添加仓库密钥**：进入 **Settings → Secrets and variables → Actions → New repository secret**，按需添加：
@@ -38,7 +38,7 @@
    - 可选云端 Zotero 去重：`ZOTERO_ID`、`ZOTERO_KEY`（仅需 Library 只读权限），同时在 `config.yaml` 中将 `zotero.enabled` 设为 `true`。
 5. **试跑与调整周期**：进入仓库 **Actions → paper-radar daily → Run workflow**，`dry_run` 选 `true` 可先生成报告而不发送飞书。默认周期为每周一北京时间 08:30（UTC `30 0 * * 1`），修改 `.github/workflows/daily.yml` 的 `schedule.cron` 即可调整。
 
-> 如果直接 Fork 本仓库，可以沿用默认研究方向。只有需要重置为通用配置并清空现有记录时，才运行 `paper-radar init (纯云端初始化)` 并输入 `RESET`。公开 Fork 中提交的配置和历史记录对外可见。
+> 如果直接 Fork 本仓库，可以沿用默认研究方向。只有需要重置为课题组默认配置并清空现有记录时，才运行 `paper-radar init (纯云端初始化)` 并输入 `RESET`。公开 Fork 中提交的配置和历史记录对外可见。
 
 ### 方式 2：云端定时 + 本机控制台（推荐：程序与数据双仓分离）
 
@@ -59,7 +59,7 @@ python3 -m local.installer
 .venv/bin/python -m paper_radar init --data-dir ../paper-radar-data
 ```
 
-该命令会在 `../paper-radar-data` 生成通用配置、空的历史记录、`.gitignore` 和云端工作流。如果想沿用公开仓库的研究方向，把公开仓库的 `config.yaml` 复制过去。推送到私有数据仓库后，用该配置启动控制台。
+该命令会在 `../paper-radar-data` 生成课题组默认配置、空的历史记录、`.gitignore` 和云端工作流。推送到私有数据仓库后，用该配置启动控制台。
 
 ```bash
 cd ../paper-radar-data && git add . && git commit -m "init paper-radar data" && git push
@@ -67,12 +67,12 @@ cd ../paper-radar && .venv/bin/python -m paper_radar -c ../paper-radar-data/conf
 ```
 
 3. **填写密钥与研究方向**：浏览器打开 [http://127.0.0.1:8765](http://127.0.0.1:8765)。
-   - 在 **系统设置 → 密钥与通知** 填入飞书与大模型密钥，点击「发送测试消息」确认飞书可用，再点击「保存全部到本地 .env」和「一键同步到 GitHub Secrets」。
+   - 在 **系统设置 → 密钥与通知** 填入飞书与大模型密钥，点击「发送测试消息」确认飞书可用，再点击「保存全部到本机」，然后到「推送到云端」核对勾选项并点击「推送所选内容」。
    - 在 **研究方向** 编辑子方向、正负种子与检索源。
 4. **绑定账号（如本机有多个 GitHub 账号）**：在 **系统设置 → GitHub 连接与多账号** 为当前数据仓库选择要使用的 `gh` 账号（不影响终端其它仓库的登录状态）。
 5. **日常同步与程序更新**：
-   - 同步数据：点击顶部工具栏的 **「拉取云端」** 合并云端定时生成的日报和记录；修改配置或 Zotero 清单后，点击 **「推送配置」** 同步到你的私有数据仓库。
-   - 更新程序：上游发布新版本后，进入 **系统设置 → 版本与更新** 点击 **「一键更新」** 并重启控制台即可。
+   - 同步数据：点击顶部工具栏的 **「拉取云端」** 合并云端定时生成的日报和记录；修改配置或 Zotero 清单后，点击 **「推送到云端」→「推送所选内容」** 同步到你的私有数据仓库。
+   - 更新程序：上游发布新版本后，进入 **系统设置 → 版本与更新** 点击 **「一键更新」** 并重启控制台。0.4.5 的示例配置会自动补齐课题组设置，已有自定义方向会保留。核对后点「推送到云端」更新私有数据仓库，无需重新初始化。
 
 > 若此前已直接 Fork 整仓并将个人数据提交在 Fork 分支中，可给本地仓库添加上游远端（`git remote add upstream https://github.com/totok22/paper-radar.git`），控制台会优先从 `upstream` 检查新版本；因个人数据提交可能导致分支分叉，升级前需先在 GitHub 点 **Sync fork** 或本地合并 `upstream`，也建议逐步迁移到上述双仓模式。
 

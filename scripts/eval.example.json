@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {"id":"offroad-comparative", "title":"VLM-GroNav: Vision-Language Navigation for Off-Road Ground Vehicles", "abstract":"We study wheeled autonomous vehicles in unstructured terrain and compare using quadruped navigation as a baseline.", "in_domain":true},
+    {"id":"legged-only", "title":"Quadruped Locomotion on Stairs", "abstract":"Model predictive control of a quadruped walking upstairs.", "in_domain":false},
+    {"id":"manipulator", "title":"MPC for Robotic Manipulator Grasping", "abstract":"A controller for a robotic manipulator in a warehouse.", "in_domain":false},
+    {"id":"vlm-mpc", "title":"VLM-MPC: Model predictive controller augmented vision language model for autonomous driving", "arxiv_id":"2408.04821", "doi":"10.1016/j.trc.2025.105487", "seed_topic":"ctrl_mpc", "direction":"运动控制", "passes_gate":true, "in_domain":true},
+    {"id":"planning-gate", "title":"Trajectory Planning for Autonomous Vehicles", "abstract":"MPC is one of the compared baselines.", "direction":"运动控制", "passes_gate":false, "in_domain":true},
+    {"id":"cjk-dedup", "title":"非结构化道路无人车运动控制研究", "distinct_from":"基于 ＭＰＣ 的无人车轨迹跟踪", "in_domain":true}
+  ]
+}

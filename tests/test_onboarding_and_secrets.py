@@ -232,9 +232,13 @@ def test_init_workspace_and_config_example_validates(tmp_path):
     repo_root = Path(__file__).resolve().parents[1]
     # Validate shipped config.example.yaml directly
     cfg = load_config(repo_root / "config.example.yaml")
-    assert cfg["domain"]["enabled"] is False
+    assert cfg["domain"]["enabled"] is True
     assert cfg["institution"]["enabled"] is False
-    assert len(cfg["topics"]) >= 1
+    assert len(cfg["topics"]) == 10
+    assert all(src["enabled"] for src in cfg["sources"].values())
+    assert len(cfg["sources"]["journals"]["issns"]) == 23
+    assert cfg["sources"]["arxiv"]["full_categories"] == ["cs.RO", "eess.SY", "cs.SY"]
+    assert cfg["sources"]["semantic_scholar"]["limit"] == 80
 
     # Simulate a forked repo with old history & reports
     (tmp_path / "config.example.yaml").write_text((repo_root / "config.example.yaml").read_text(encoding="utf-8"), encoding="utf-8")
@@ -253,7 +257,9 @@ def test_init_workspace_and_config_example_validates(tmp_path):
     assert (tmp_path / "data/pushed.jsonl").read_text(encoding="utf-8") == ""
     assert not (tmp_path / "data/state.sqlite").exists()
     assert not (tmp_path / "reports/2026-11-03.md").exists()
-    assert json.loads((tmp_path / "data/eval_set.json").read_text(encoding="utf-8")) == {"cases": []}
+    from local.eval_runner import evaluate
+    report = evaluate(cfg, tmp_path / "data/eval_set.json")
+    assert report["total"] == report["passed"] == 6
     assert json.loads((tmp_path / ".cache/console.json").read_text(encoding="utf-8"))["auto_pull"] is False
 
 
@@ -266,3 +272,41 @@ def test_ubuntu_systemd_prepare(tmp_path):
     assert "REPOSITORY" not in text
     assert "PYTHON" not in text
     assert str(Path(sys.executable)) in text
+
+
+def test_045_starter_upgrades_once_and_keeps_custom_settings(tmp_path, monkeypatch):
+    from contextlib import closing
+    import yaml
+    from local.server import Console
+
+    monkeypatch.setenv("PAPER_RADAR_WORKSPACES_FILE", str(tmp_path / "registry.json"))
+    root = tmp_path / "data-repo"
+    init_workspace(root, with_workflow=True)
+    path = root / "config.yaml"
+    old = yaml.safe_load((Path(__file__).parents[1] / "local/starter_045.yaml").read_text(encoding="utf-8"))
+    old["schedule"] = {"cron": "45 1 * * 2"}
+    old["sources"]["openalex"]["per_query"] = 37
+    path.write_text(yaml.safe_dump(old, allow_unicode=True), encoding="utf-8")
+    examples = root / "data/eval_set.json"
+    examples.write_text('{"cases": []}', encoding="utf-8")
+    (root / ".env").write_text("LLM_MODEL=custom\n", encoding="utf-8")
+    with closing(Console(path)) as app:
+        cfg = app.editor.get()["config"]
+        assert len(cfg["topics"]) == 10 and cfg["domain"]["enabled"]
+        assert len(cfg["sources"]["journals"]["issns"]) == 23
+        assert cfg["sources"]["openalex"]["per_query"] == 37
+        assert cfg["schedule"]["cron"] == "45 1 * * 2"
+        assert len(app.eval_cases()["cases"]) == 6
+        assert set(app.options()["pending_sync"]) == {"config"}
+        app.save_config({"config": {"sources": {"journals": {"enabled": False}}}})
+    before = path.read_bytes()
+    with closing(Console(path)) as app:
+        assert not app.config()["sources"]["journals"]["enabled"]
+    assert path.read_bytes() == before
+    assert (root / ".env").read_text() == "LLM_MODEL=custom\n"
+
+    old["topics"][0]["name"] = "My research"
+    path.write_text(yaml.safe_dump(old), encoding="utf-8")
+    before = path.read_bytes()
+    with closing(Console(path)):
+        assert path.read_bytes() == before

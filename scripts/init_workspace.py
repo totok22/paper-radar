@@ -62,16 +62,17 @@ def init_workspace(
 
     data_dir = root / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
-    empty_files = {
+    examples = tpl_root / "scripts/eval.example.json"
+    initial_files = {
         "pushed.jsonl": "",
         "paper_deletions.json": "{}\n",
         "runs.jsonl": "",
         "feedback.jsonl": "",
         "versions.json": "{}\n",
         "zotero_manifest.json": json.dumps({"schema": 1, "records": [], "seeds": {}}, ensure_ascii=False) + "\n",
-        "eval_set.json": json.dumps({"cases": []}, ensure_ascii=False, indent=2) + "\n",
+        "eval_set.json": examples.read_text(encoding="utf-8") if examples.is_file() else '{"cases": []}\n',
     }
-    for name, content in empty_files.items():
+    for name, content in initial_files.items():
         path = data_dir / name
         if force or not path.exists():
             atomic_write(path, content)
@@ -114,7 +115,7 @@ def main(argv=None):
 
     root = Path(args.root).expanduser().resolve()
     if not args.force and not args.local_only and not args.with_workflow and (root / "config.yaml").exists():
-        print("检测到已有 config.yaml；如需重置为通用空模板并清空作者历史，请加 --force。", file=sys.stderr)
+        print("检测到已有 config.yaml；如需重置为课题组默认配置并清空作者历史，请加 --force。", file=sys.stderr)
         print("示例：python -m paper_radar init --force --clean-reports [--local-only]", file=sys.stderr)
         raise SystemExit(1)
 

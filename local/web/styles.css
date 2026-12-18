@@ -2269,6 +2269,13 @@ button {
   flex: 1 1 auto;
 }
 
+.cloud-push { overflow-wrap: anywhere; }
+.cloud-push > p { margin: 0; }
+.cloud-push label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.cloud-push details label { padding-block: 4px; }
+.cloud-push summary { cursor: pointer; }
+.cloud-push .panel-desc { margin: 6px 0 12px; line-height: 1.65; }
+
 .modal-footer {
   display: flex;
   align-items: center;
@@ -2862,7 +2869,7 @@ button {
   .journal-panel input[role="switch"]:checked { background: var(--accent); border-color: var(--accent); }
   .journal-panel input[role="switch"]:checked::before { justify-self: end; background: var(--surface); }
 }
-.journal-heading { margin: 16px 0 8px; }
+.journal-heading { margin: 16px 0 8px; flex-wrap: wrap; }
 .journal-heading h3 { margin: 0; }
 .journal-entry {
   display: grid;

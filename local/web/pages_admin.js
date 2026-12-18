@@ -89,6 +89,7 @@ function ensureConfigSlices(cfg) {
   if (!cfg.interests || typeof cfg.interests !== 'object') cfg.interests = {};
   if (!cfg.feishu || typeof cfg.feishu !== 'object') cfg.feishu = {};
   if (!cfg.weekly || typeof cfg.weekly !== 'object') cfg.weekly = {};
+  cfg.weekly.enabled ??= (cfg.weekly.weekday ?? 0) >= 0;
   if (!cfg.zotero || typeof cfg.zotero !== 'object') cfg.zotero = {};
   if (!cfg.exclusions || typeof cfg.exclusions !== 'object') cfg.exclusions = {};
   if (!Array.isArray(cfg.exclusions.files)) cfg.exclusions.files = [];
@@ -192,13 +193,30 @@ function renderConfigValidationBanner(ctx) {
   return null;
 }
 
+export function hasConfigChanges(state) {
+  if (!state.configBase || !state.configDraft) return false;
+  const base = ensureConfigSlices(deepClone(state.configBase));
+  const stable = (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]])) : value;
+  return JSON.stringify(base, stable) !== JSON.stringify(state.configDraft, stable);
+}
+
+function markConfigChanged({ state, actions }) {
+  state.configDirty = hasConfigChanges(state);
+  state.configValidation = null;
+  actions.updateNavBadges();
+  document.querySelectorAll('[data-config-dirty]').forEach(node => {
+    node.classList.toggle('hidden', !state.configDirty);
+  });
+}
+
 function renderConfigSaveActions(ctx, saveLabel = '保存配置') {
   const { state, actions } = ctx;
   return el('div', { class: 'view-actions' },
-    state.configDirty ? el('span', { class: 'badge badge-warn' }, '未保存') : null,
-    state.configDirty ? el('button', {
-      type: 'button',
-      class: 'btn btn-ghost btn-sm',
+    el('span', { class: 'badge badge-warn' + (state.configDirty ? '' : ' hidden'), 'data-config-dirty': true }, '未保存'),
+    el('button', {
+      type: 'button', 'data-config-dirty': true,
+      class: 'btn btn-ghost btn-sm' + (state.configDirty ? '' : ' hidden'),
       disabled: state.configBusy,
       onclick: () => {
         state.configDraft = deepClone(state.configBase);
@@ -208,7 +226,7 @@ function renderConfigSaveActions(ctx, saveLabel = '保存配置') {
         actions.rerender();
         actions.toast('已还原为上次加载的配置', 'ok');
       },
-    }, '撤销更改') : null,
+    }, '撤销更改'),
     el('button', {
       type: 'button',
       class: 'btn btn-ghost btn-sm',
@@ -255,7 +273,9 @@ export async function handleSaveConfig(ctx) {
     delete changes.zotero;
     const res = await api.putConfig(changes, revision);
     if (state.configDraft !== draft) return;
-    if (res.revision && res.revision !== revision) {
+    if (typeof res.config_pending === 'boolean' && state.overview) {
+      state.overview.config_pending = res.config_pending;
+    } else if (res.revision && res.revision !== revision) {
       // Older workers serve updated JS immediately but lack persistent sync flags.
       if (state.overview && Object.hasOwn(state.overview, 'config_pending')) state.overview.config_pending = true;
       else state.legacyConfigPending = true;
@@ -307,8 +327,7 @@ export function renderConfigView(root, ctx) {
   const subtab = validConfigTabs.has(state.configSubtab) ? state.configSubtab : 'profile';
 
   const markDirty = () => {
-    state.configDirty = true;
-    actions.updateNavBadges();
+    markConfigChanged(ctx);
   };
 
   const subtabs = [
@@ -333,7 +352,27 @@ export function renderConfigView(root, ctx) {
         },
       }, icon(ico, 14, 'subtab-icon'), el('span', null, label))),
     ),
-    renderConfigSaveActions(ctx),
+    el('div', { class: 'view-actions' },
+      el('button', {
+        type: 'button', class: 'btn btn-secondary btn-sm', disabled: state.configBusy,
+        onclick: async () => {
+          try {
+            const { config } = await api.getResearchPreset();
+            if (state.configDraft !== draft || state.configBusy) return;
+            if (!window.confirm(`将草稿中的子方向、领域过滤、检索源（含期刊订阅）和排序替换为课题组默认设置？\n\n包含 ${config.topics.length} 个子方向和 ${Object.keys(config.sources.journals.issns).length} 本期刊。已启用 DeepSeek 网页检索，配置密钥后可能产生费用。保存前可撤销。运行计划、密钥和历史记录保持不变。`)) return;
+            for (const key of ['topics', 'domain', 'sources', 'ranking']) draft[key] = config[key];
+            state.configValidation = null;
+            state.configSubtab = 'topics';
+            markDirty();
+            actions.rerender();
+            actions.toast('已载入课题组默认设置，确认后请保存配置', 'ok');
+          } catch (err) {
+            actions.toast(`无法载入课题组默认设置：${err.message}`, 'err');
+          }
+        },
+      }, '载入课题组默认设置'),
+      renderConfigSaveActions(ctx),
+    ),
   );
 
   let body;
@@ -1171,7 +1210,7 @@ function renderEvalCard(ctx) {
         titleWithIcon('shield', '规则自检 (eval_set.json)'),
         el('p', { class: 'panel-desc' },
           caseCount === 0
-            ? '当前未配置自检样例；点击右侧编辑添加正/反例用于离线验证。'
+            ? '可使用课题组样例离线检查领域过滤、方向门和去重规则。'
             : `使用 ${caseCount ?? '内置'} 条样例离线验证领域过滤、方向门与去重规则（不联网、不耗费 LLM 额度）。`),
       ),
       el('div', { class: 'view-actions' },
@@ -1179,7 +1218,23 @@ function renderEvalCard(ctx) {
           type: 'button',
           class: 'btn btn-secondary btn-sm',
           onclick: () => openEvalCasesModal(ctx),
-        }, '编辑 eval_set.json'),
+        }, '编辑样例'),
+        caseCount === 0 ? el('button', {
+          type: 'button', class: 'btn btn-secondary btn-sm',
+          onclick: async () => {
+            const previous = state.evalCases;
+            try {
+              const { cases } = await api.getResearchPreset();
+              if (state.evalCases !== previous) return;
+              const result = await api.saveEvalCases(cases);
+              if (state.evalCases !== previous) return;
+              state.evalCases = result;
+              ctx.actions.rerender();
+            } catch (err) {
+              ctx.actions.toast(`载入样例失败：${err.message}`, 'err');
+            }
+          },
+        }, '载入课题组样例') : null,
         el('button', {
           type: 'button',
           class: 'btn btn-primary btn-sm',
@@ -1350,7 +1405,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
           ),
         ),
         el('div', { class: 'field' },
-          el('label', { class: 'field-label' }, '分类列表 categories（逗号或换行分隔）'),
+          el('label', { class: 'field-label' }, '全量检索分类（逗号分隔）'),
           el('input', {
             type: 'text',
             class: 'input input-sm mono',
@@ -1360,13 +1415,21 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
           }),
         ),
         el('div', { class: 'field' },
-          el('label', { class: 'field-label' }, '关键词过滤分类 filtered_categories（可选）'),
+          el('label', { class: 'field-label' }, '按关键词检索的分类（可选）'),
           el('input', {
             type: 'text',
             class: 'input input-sm mono',
             placeholder: 'eess.SY, math.OC',
             value: Array.isArray(arxiv.filtered_categories) ? arxiv.filtered_categories.join(', ') : '',
             oninput: (e) => { arxiv.filtered_categories = tokensToArray(e.target.value); markDirty(); },
+          }),
+        ),
+        el('label', { class: 'field' },
+          el('span', { class: 'field-label' }, '分类检索关键词（逗号或换行分隔）'),
+          el('textarea', {
+            class: 'input input-sm', rows: 3,
+            value: (arxiv.category_keywords || []).join(', '),
+            oninput: e => { arxiv.category_keywords = tokensToArray(e.target.value); markDirty(); },
           }),
         ),
         el('div', { class: 'grid-2' },
@@ -1448,7 +1511,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
         ),
         el('div', { class: 'grid-3' },
           el('div', { class: 'field', style: { marginBottom: '0' } },
-            el('label', { class: 'field-label' }, '每种子数 per_seed_limit'),
+            el('label', { class: 'field-label' }, '每次推荐上限'),
             el('input', {
               type: 'number',
               min: '1',
@@ -1485,7 +1548,7 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
       // DeepSeek Web Search
       el('section', { class: 'panel' },
         el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
-          el('h2', { class: 'panel-title' }, 'DeepSeek 网页检索 (deepseek_search)'),
+          el('h2', { class: 'panel-title' }, 'DeepSeek 网页检索（需密钥，按量计费）'),
           el('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' } },
             el('input', {
               type: 'checkbox',
@@ -1568,6 +1631,27 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
       el('div', { class: 'journal-heading' },
         el('h3', { class: 'field-label' }, '订阅列表'),
         el('span', { class: 'meta-muted' }, `${Object.keys(issns).length} 本`),
+        el('button', {
+          type: 'button', class: 'btn btn-secondary btn-xs',
+          onclick: async () => {
+            try {
+              const { config } = await api.getResearchPreset();
+              if (state.configDraft !== draft) return;
+              let count = 0;
+              for (const [name, code] of Object.entries(config.sources.journals.issns)) {
+                if (Object.hasOwn(issns, name) || hasIssn(normalizeIssn(code))) continue;
+                issns[name] = code;
+                count++;
+              }
+              journals.enabled = true;
+              markDirty();
+              actions.rerender();
+              actions.toast(count ? `已添加 ${count} 本期刊，保留原有订阅` : '已启用期刊检索，无需补充订阅', 'ok');
+            } catch (err) {
+              actions.toast(`无法读取期刊列表：${err.message}`, 'err');
+            }
+          },
+        }, '补齐课题组期刊并启用检索'),
       ),
       el('div', { class: 'journal-entry journal-add' },
         el('input', {
@@ -2071,8 +2155,7 @@ function renderSubscriptionPlan(ctx) {
   const parsed = parseUtcCronToBeijing(sch.cron);
   const summaryEl = el('p', { class: 'panel-desc' }, formatSchedulePolicySummary(draft));
   const markDirty = () => {
-    state.configDirty = true;
-    actions.updateNavBadges();
+    markConfigChanged(ctx);
     summaryEl.textContent = formatSchedulePolicySummary(draft);
     presetButtons.forEach((button, index) => {
       const selected = sch.cron === cronPresets[index][1];
@@ -2171,7 +2254,12 @@ function renderSubscriptionPlan(ctx) {
         el('input', {
           type: 'checkbox',
           checked: Boolean(draft.weekly.enabled),
-          onchange: (e) => { draft.weekly.enabled = e.target.checked; markDirty(); actions.rerender(); },
+          onchange: (e) => {
+            draft.weekly.enabled = e.target.checked;
+            if (draft.weekly.enabled && draft.weekly.weekday < 0) draft.weekly.weekday = 0;
+            markDirty();
+            actions.rerender();
+          },
         }),
         '启用周报汇总',
       ),
@@ -2187,14 +2275,14 @@ function renderSubscriptionPlan(ctx) {
           value: String(draft.weekly.days ?? 7),
           oninput: (e) => { draft.weekly.days = Number(e.target.value || 7); markDirty(); },
         }),
-        el('span', { class: 'meta-muted' }, '天 · 篇数'),
+        el('span', { class: 'meta-muted' }, '天 · 飞书每方向最多'),
         el('input', {
           type: 'number',
           min: '1',
           max: '50',
           class: 'input input-sm num',
           style: { width: '70px' },
-          'aria-label': '周报收录篇数',
+          'aria-label': '飞书周报每方向篇数',
           value: String(draft.weekly.top_n ?? 10),
           oninput: (e) => { draft.weekly.top_n = Number(e.target.value || 10); markDirty(); },
         }),
@@ -2314,7 +2402,7 @@ function renderCloudSchedule(ctx) {
       ? el('p', { class: 'ops-cloud-hint ops-hint' }, '如需管理云端定时，请在「系统设置 → GitHub 连接」绑定账号。')
       : error
         ? el('p', { class: 'ops-cloud-hint cloud-error' }, error)
-        : ci ? el('p', { class: 'ops-cloud-hint ops-hint' }, '计划保存到本机后，点击右上角「推送配置」同步到云端。') : null,
+        : ci ? el('p', { class: 'ops-cloud-hint ops-hint' }, '计划保存到本机后，点击「推送到云端」→「推送所选内容」。') : null,
     ci?.legacy_history ? el('p', { class: 'cloud-note' },
       `GitHub 的 ${ci.branch} 分支仍使用旧版 SQLite（data/state.sqlite），请同步新版代码切换为纯文本历史。`) : null,
   );
@@ -3549,6 +3637,7 @@ function renderSecretsEditor(ctx) {
     el('div', { class: 'cloud-head' },
       el('div', null,
         titleWithIcon('cloud', '保存与同步'),
+        el('p', { class: 'panel-desc' }, '仅在本机运行时，保存到本机即可。云端运行时，密钥、接口地址和模型名等同步到 GitHub Secrets。Zotero 启用状态和文献库类型随「配置与记录」推送。'),
         el('p', { class: 'panel-desc' },
           data.github_repository
             ? (() => {
@@ -3561,7 +3650,7 @@ function renderSecretsEditor(ctx) {
                   `（云端已有 ${data.github_secrets ? data.github_secrets.length : 0} 项 Secrets）`,
                 ];
               })()
-            : '先保存到本机 .env；如需 GitHub Actions 云端定时运行，可同步到 GitHub Secrets。'),
+            : '请先确认 GitHub 连接状态。'),
       ),
       el('div', { class: 'view-actions' },
         el('button', {
@@ -3575,21 +3664,9 @@ function renderSecretsEditor(ctx) {
           type: 'button',
           class: 'btn btn-secondary',
           id: 'sync-github-secrets',
-          disabled: syncingGh || state.secretsSaving || !ready.gh_authed,
-          title: ready.gh_authed ? '将本机已保存的非空密钥同步到 GitHub Actions Secrets' : '未登录 gh（纯本地模式无需同步）',
-          onclick: async () => {
-            if (hasSecretChanges(state)) return actions.toast('请先保存本机设置，再同步密钥', 'warn');
-            if (!window.confirm('将本机 .env 中已填写的密钥同步到 GitHub Actions Secrets？')) return;
-            try {
-              const job = await api.syncSecretsGitHub();
-              if (state.secretsDraft !== draft) return;
-              actions.trackJobs([job]);
-              actions.toast('已启动同步密钥到 GitHub Actions Secrets', 'ok');
-            } catch (err) {
-              if (state.secretsDraft === draft) actions.toast(`同步失败：${err.message}`, 'err');
-            }
-          },
-        }, syncingGh ? '同步云端中…' : '一键同步到 GitHub Secrets'),
+          disabled: syncingGh || state.secretsSaving,
+          onclick: actions.showCloudPush,
+        }, syncingGh ? '推送中…' : '推送到云端'),
       ),
     ),
   );
@@ -3615,8 +3692,7 @@ function renderStorageAndPreferencesTab(ctx) {
   const mStats = state.maintenanceStats;
 
   const markDirty = () => {
-    state.configDirty = true;
-    actions.updateNavBadges();
+    markConfigChanged(ctx);
   };
 
   // 1. PDF 下载目录与通道
@@ -4114,8 +4190,8 @@ function renderGitHubSettingsTab(ctx) {
       el('button', {
         type: 'button',
         class: 'btn btn-secondary btn-sm',
-        onclick: () => actions.gitSync(),
-      }, '推送配置到云端'),
+        onclick: () => actions.showCloudPush(),
+      }, '推送到云端'),
       el('button', {
         type: 'button',
         class: 'btn btn-secondary btn-sm',
@@ -4247,7 +4323,7 @@ function renderWorkspacesTab(ctx) {
     config_path: '',
     mode: 'local',
     description: '',
-    initialize: false,
+    initialize: true,
   });
 
   const wsQuery = (state.wsFilter || '').trim().toLowerCase();
@@ -4426,7 +4502,7 @@ function renderWorkspacesTab(ctx) {
           checked: Boolean(form.initialize),
           onchange: (e) => { form.initialize = e.target.checked; },
         }),
-        el('span', null, '目录或配置文件不存在时初始化干净模板（Hybrid / Cloud 含云端工作流）'),
+        el('span', null, '目录或配置文件不存在时使用课题组默认设置（Hybrid / Cloud 含云端工作流）'),
       ),
       el('button', {
         type: 'button',
@@ -4451,7 +4527,7 @@ function renderWorkspacesTab(ctx) {
             form.name = '';
             form.config_path = '';
             form.description = '';
-            form.initialize = false;
+            form.initialize = true;
             if (typeof actions.loadWorkspaces === 'function') await actions.loadWorkspaces(true);
             actions.toast('已添加工作空间', 'ok');
           } catch (err) {

@@ -329,6 +329,7 @@ def check_update(channel="stable", *, root=None, proxy=None, timeout=20):
     result = {"channel": channel, "available": False, "latest": None,
               "current_version": __version__, "current_commit": None,
               "can_apply": False, "reason": None,
+              "restart_required": False, "requirements_changed": False,
               "changelog": read_changelog(root), "latest_notes": None}
     if not (root / ".git").exists():
         result["reason"] = "当前安装不是 Git 源码检出，无法自动更新，请手动升级或重新克隆仓库"
@@ -337,8 +338,13 @@ def check_update(channel="stable", *, root=None, proxy=None, timeout=20):
     git = source_git(root, proxy)
     try:
         head = git.output("rev-parse", "HEAD")
-        result["current_commit"] = running_commit(root)
+        running_sha = running_commit(root)
+        result["current_commit"] = running_sha
         result["installed_commit"] = head
+        if running_sha and head and not head.lower().startswith(running_sha.lower()):
+            flags = diff_flags(git, running_sha, head)
+            result["restart_required"] = flags["restart_required"]
+            result["requirements_changed"] = flags["requirements_changed"]
         remote = _remote(git)
         result["remote"] = remote
         result["remote_url"] = _sanitize_remote_url(git.output("remote", "get-url", remote, check=False))

@@ -159,7 +159,10 @@ def _run_ps(script: str, extra_env: dict[str, str]) -> dict:
     env = {**os.environ, **extra_env}
     try:
         proc = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+            [
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                "-ExecutionPolicy", "Bypass", "-Command", script,
+            ],
             env=env,
             capture_output=True,
             text=True,

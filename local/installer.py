@@ -10,6 +10,7 @@ from pathlib import Path
 
 from paper_radar.git_state import GitError, GitState, proxy_setting
 from paper_radar.state import file_lock
+from paper_radar.util import no_window_kwargs
 
 PYPI_INDEX = "https://pypi.org/simple"
 
@@ -39,6 +40,7 @@ def _install(git: GitState, log):
         completed = subprocess.run(
             command, cwd=git.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", timeout=900,
+            **no_window_kwargs(),
         )
     except subprocess.TimeoutExpired as exc:
         raise GitError("依赖安装超过 15 分钟，可以检查代理后重试") from exc

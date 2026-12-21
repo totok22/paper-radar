@@ -10,9 +10,16 @@ from zoneinfo import ZoneInfo
 def no_window_kwargs() -> dict:
     """Suppress transient console windows when spawning helpers on Windows."""
     if sys.platform == "win32":
+        kwargs: dict = {}
         flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if flag:
-            return {"creationflags": flag}
+            kwargs["creationflags"] = flag
+        if hasattr(subprocess, "STARTUPINFO") and hasattr(subprocess, "STARTF_USESHOWWINDOW"):
+            info = subprocess.STARTUPINFO()
+            info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            info.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+            kwargs["startupinfo"] = info
+        return kwargs
     return {}
 
 

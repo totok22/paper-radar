@@ -36,11 +36,11 @@ python3 -m local.installer
 
 ### Windows
 
-**一键启动（推荐）**：直接双击仓库根目录下的 `Start-Paper-Radar.bat`。
+**一键启动（推荐）**：直接双击仓库根目录下的 `Start-Paper-Radar.vbs`（完全无 cmd 黑框闪现）或 `Start-Paper-Radar.bat`（仅首次安装依赖时显示进度，日常启动立即转入后台隐藏运行）。
 
 - 首次运行且尚未创建 `.venv` 时，会自动调用本机 Python 3.12+ 创建虚拟环境并安装依赖。
 - 启动前会检查 `http://127.0.0.1:8765` 是否已有控制台在运行：若已运行（例如已开启登录自启），直接打开浏览器而不会重复多开。
-- 默认后台静默启动（无命令行黑框），就绪后自动打开浏览器；若启动失败，会输出 `.cache\windows\console.log` 末尾日志并暂停窗口便于排查。
+- 默认后台静默启动（无命令行黑框），就绪后自动打开浏览器；若隐藏启动失败，会弹出错误对话框并显示 `.cache\windows\console.log` 末尾日志。
 - 如使用独立数据工作空间，可在 PowerShell 中传入配置路径，例如：`.\local\windows\console.ps1 -Start -ConfigPath ..\paper-radar-data\config.yaml`。
 
 **命令行启动与停止**：

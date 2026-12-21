@@ -4,6 +4,7 @@ param(
     [switch]$Start,
     [switch]$Stop,
     [switch]$Foreground,
+    [switch]$Hidden,
     [switch]$NoBrowser,
     [string]$ConfigPath = '',
     [string]$PythonPath = '',
@@ -18,6 +19,21 @@ if ($PrimaryModes.Count -gt 1 -or ($Stop -and ($Install -or $Start))) {
 }
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+
+function Show-ErrorDialog {
+    param([string]$Message)
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        [System.Windows.Forms.MessageBox]::Show(
+            $Message,
+            'Paper Radar',
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Error
+        ) | Out-Null
+    } catch {
+        Write-Host $Message -ForegroundColor Red
+    }
+}
 
 function Test-PaperRadarHealth {
     param([int]$TargetPort)
@@ -200,50 +216,74 @@ if ($Install) {
 
 if ($Start) {
     $url = "http://127.0.0.1:$Port"
-    if (Test-PaperRadarHealth -TargetPort $Port) {
-        Write-Host "Paper Radar console is already running at $url"
-        if (-not $NoBrowser) {
-            Start-Process $url
-        }
-        return
-    }
-    $Python = Resolve-PythonExe -AllowInstall
-    $CfgFile = Resolve-ConfigFile
-    $ArgString = Get-LaunchArguments -CfgFile $CfgFile -TargetPort $Port
-    if ($Foreground) {
-        Write-Host "Starting Paper Radar console at $url (config: $CfgFile)"
-        Push-Location $Root
-        try {
-            & $Python -m paper_radar -c $CfgFile ui --port $Port
-            exit $LASTEXITCODE
-        } finally {
-            Pop-Location
-        }
-    }
-    $PythonW = Get-PythonW -Exe $Python
-    $logFile = Join-Path (Split-Path -Parent $CfgFile) '.cache\windows\console.log'
-    Write-Host "Starting Paper Radar console in background ($url)..."
-    $proc = Start-Process -FilePath $PythonW -ArgumentList $ArgString -WorkingDirectory $Root -PassThru
-    $deadline = (Get-Date).AddSeconds(20)
-    while ((Get-Date) -lt $deadline) {
+    try {
         if (Test-PaperRadarHealth -TargetPort $Port) {
-            Write-Host "Paper Radar console is ready: $url"
+            if (-not $Hidden) {
+                Write-Host "Paper Radar console is already running at $url"
+            }
             if (-not $NoBrowser) {
                 Start-Process $url
             }
             return
         }
-        if ($proc.HasExited) {
-            break
+        $Python = Resolve-PythonExe -AllowInstall
+        $CfgFile = Resolve-ConfigFile
+        $ArgString = Get-LaunchArguments -CfgFile $CfgFile -TargetPort $Port
+        if ($Foreground) {
+            Write-Host "Starting Paper Radar console at $url (config: $CfgFile)"
+            Push-Location $Root
+            try {
+                & $Python -m paper_radar -c $CfgFile ui --port $Port
+                exit $LASTEXITCODE
+            } finally {
+                Pop-Location
+            }
         }
-        Start-Sleep -Milliseconds 400
+        $PythonW = Get-PythonW -Exe $Python
+        $logFile = Join-Path (Split-Path -Parent $CfgFile) '.cache\windows\console.log'
+        if (-not $Hidden) {
+            Write-Host "Starting Paper Radar console in background ($url)..."
+        }
+        $proc = Start-Process -FilePath $PythonW -ArgumentList $ArgString -WorkingDirectory $Root -WindowStyle Hidden -PassThru
+        $deadline = (Get-Date).AddSeconds(20)
+        while ((Get-Date) -lt $deadline) {
+            if (Test-PaperRadarHealth -TargetPort $Port) {
+                if (-not $Hidden) {
+                    Write-Host "Paper Radar console is ready: $url"
+                }
+                if (-not $NoBrowser) {
+                    Start-Process $url
+                }
+                return
+            }
+            if ($proc.HasExited) {
+                break
+            }
+            Start-Sleep -Milliseconds 400
+        }
+        $tail = ''
+        if (Test-Path -LiteralPath $logFile -PathType Leaf) {
+            $tail = (Get-Content -LiteralPath $logFile -Tail 20 -Encoding UTF8) -join "`r`n"
+        }
+        $msg = "Failed to detect Paper Radar console at $url."
+        if ($tail) {
+            $msg += "`r`n`r`nRecent log ($logFile):`r`n$tail"
+        }
+        if ($Hidden) {
+            Show-ErrorDialog -Message $msg
+        } else {
+            Write-Host $msg -ForegroundColor Red
+        }
+        exit 1
+    } catch {
+        $errMsg = $_.Exception.Message
+        if ($Hidden) {
+            Show-ErrorDialog -Message "Paper Radar failed to start:`r`n`r`n$errMsg"
+        } else {
+            Write-Host "Paper Radar failed to start: $errMsg" -ForegroundColor Red
+        }
+        exit 1
     }
-    Write-Host "Failed to detect Paper Radar console at $url." -ForegroundColor Red
-    if (Test-Path -LiteralPath $logFile -PathType Leaf) {
-        Write-Host "Recent log ($logFile):" -ForegroundColor Yellow
-        Get-Content -LiteralPath $logFile -Tail 25 -Encoding UTF8 | ForEach-Object { Write-Host $_ }
-    }
-    exit 1
 }
 
 # Default: foreground mode (backwards compatible)

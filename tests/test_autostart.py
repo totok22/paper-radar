@@ -200,14 +200,36 @@ def test_autostart_http_endpoints(tmp_path, monkeypatch):
 
 def test_windows_one_click_scripts_exist_and_are_ascii():
     bat = ROOT / "Start-Paper-Radar.bat"
+    vbs = ROOT / "Start-Paper-Radar.vbs"
     ps1 = ROOT / "local" / "windows" / "console.ps1"
     assert bat.is_file()
+    assert vbs.is_file()
     assert ps1.is_file()
-    bat_bytes = bat.read_bytes()
-    bat_text = bat_bytes.decode("ascii")
+    bat_text = bat.read_bytes().decode("ascii")
     assert r"local\windows\console.ps1" in bat_text
     assert "-Start" in bat_text
+    assert "-WindowStyle Hidden" in bat_text
+    assert "-Hidden" in bat_text
+    vbs_text = vbs.read_bytes().decode("ascii")
+    assert r"local\windows\console.ps1" in vbs_text
+    assert "-Start -Hidden" in vbs_text
+    assert "shell.Run cmd, windowStyle, False" in vbs_text
     ps1_text = ps1.read_bytes().decode("ascii")
     assert "$ConfigPath" in ps1_text
     assert "$Stop" in ps1_text
+    assert "$Hidden" in ps1_text
+    assert "-WindowStyle Hidden" in ps1_text
+    assert "Show-ErrorDialog" in ps1_text
     assert "/api/health" in ps1_text
+
+
+def test_no_window_kwargs_on_windows(monkeypatch):
+    from paper_radar import util
+
+    monkeypatch.setattr(util.sys, "platform", "win32")
+    kwargs = util.no_window_kwargs()
+    if hasattr(util.subprocess, "CREATE_NO_WINDOW"):
+        assert kwargs["creationflags"] == util.subprocess.CREATE_NO_WINDOW
+    if hasattr(util.subprocess, "STARTUPINFO") and hasattr(util.subprocess, "STARTF_USESHOWWINDOW"):
+        assert kwargs["startupinfo"].dwFlags & util.subprocess.STARTF_USESHOWWINDOW
+        assert kwargs["startupinfo"].wShowWindow == getattr(util.subprocess, "SW_HIDE", 0)

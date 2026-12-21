@@ -1,49 +1,258 @@
 param(
     [switch]$Install,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$Start,
+    [switch]$Stop,
+    [switch]$Foreground,
+    [switch]$NoBrowser,
+    [string]$ConfigPath = '',
+    [string]$PythonPath = '',
+    [int]$Port = 8765
 )
 
 $ErrorActionPreference = 'Stop'
 $TaskName = 'Paper Radar'
-if ($Install -and $Uninstall) {
-    throw 'Choose either -Install or -Uninstall.'
+$PrimaryModes = @($Install, $Uninstall, $Start) | Where-Object { $_ }
+if ($PrimaryModes.Count -gt 1 -or ($Stop -and ($Install -or $Start))) {
+    throw 'Choose only one of -Install, -Uninstall, -Start, or -Stop (only -Uninstall -Stop can be combined).'
 }
+
+$Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+
+function Test-PaperRadarHealth {
+    param([int]$TargetPort)
+    try {
+        $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$TargetPort/api/health" -TimeoutSec 2 -ErrorAction Stop
+        return ($null -ne $resp -and -not [string]::IsNullOrWhiteSpace([string]$resp.instance))
+    } catch {
+        return $false
+    }
+}
+
+function Get-TaskConfigPath {
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if (-not $task) { return '' }
+    $action = $task.Actions | Select-Object -First 1
+    $taskArgs = [string]$action.Arguments
+    $workDir = [string]$action.WorkingDirectory
+    if ($taskArgs -match '(?:-c|--config)\s+"([^"]+)"') {
+        $candidate = $Matches[1]
+    } elseif ($taskArgs -match '(?:-c|--config)=("?)([^"\s]+)\1') {
+        $candidate = $Matches[2]
+    } elseif ($taskArgs -match '(?:-c|--config)\s+([^\s]+)') {
+        $candidate = $Matches[1]
+    } else {
+        return ''
+    }
+    if (-not [System.IO.Path]::IsPathRooted($candidate) -and $workDir) {
+        $candidate = Join-Path $workDir $candidate
+    }
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $candidate).Path
+    }
+    return ''
+}
+
+function Resolve-ConfigFile {
+    if ($ConfigPath) {
+        if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
+            throw "Config file not found: $ConfigPath"
+        }
+        return (Resolve-Path -LiteralPath $ConfigPath).Path
+    }
+    $fromTask = Get-TaskConfigPath
+    if ($fromTask) { return $fromTask }
+    return (Join-Path $Root 'config.yaml')
+}
+
+function Resolve-PythonExe {
+    param([switch]$AllowInstall)
+    if ($PythonPath) {
+        if (-not (Test-Path -LiteralPath $PythonPath -PathType Leaf)) {
+            throw "Python executable not found: $PythonPath"
+        }
+        return (Resolve-Path -LiteralPath $PythonPath).Path
+    }
+    $venvPython = Join-Path $Root '.venv\Scripts\python.exe'
+    if (Test-Path -LiteralPath $venvPython -PathType Leaf) {
+        return $venvPython
+    }
+    if (-not $AllowInstall) {
+        throw 'Create .venv and install requirements-local.txt first (e.g. py -3.12 -m local.installer).'
+    }
+    Write-Host 'First run detected: creating .venv and installing dependencies...'
+    $bootArgs = @()
+    $bootCmd = $null
+    if (Get-Command 'py' -ErrorAction SilentlyContinue) {
+        $bootCmd = 'py'
+        & py -3.12 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)" *> $null
+        if ($LASTEXITCODE -eq 0) {
+            $bootArgs = @('-3.12', '-m', 'local.installer')
+        } else {
+            $bootArgs = @('-3', '-m', 'local.installer')
+        }
+    } elseif (Get-Command 'python' -ErrorAction SilentlyContinue) {
+        $bootCmd = 'python'
+        $bootArgs = @('-m', 'local.installer')
+    } else {
+        throw 'Python 3.12+ not found. Please install Python 3.12 first.'
+    }
+    Push-Location $Root
+    try {
+        & $bootCmd @bootArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Dependency installation failed (exit code $LASTEXITCODE)."
+        }
+    } finally {
+        Pop-Location
+    }
+    if (-not (Test-Path -LiteralPath $venvPython -PathType Leaf)) {
+        throw 'Virtual environment setup completed, but .venv\Scripts\python.exe was not found.'
+    }
+    return $venvPython
+}
+
+function Get-PythonW {
+    param([string]$Exe)
+    $dir = Split-Path -Parent $Exe
+    $candidate = Join-Path $dir 'pythonw.exe'
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return $candidate
+    }
+    return $Exe
+}
+
+function Get-LaunchArguments {
+    param([string]$CfgFile, [int]$TargetPort)
+    $list = "-m paper_radar -c `"$CfgFile`" ui"
+    if ($TargetPort -ne 8765) {
+        $list += " --port $TargetPort"
+    }
+    return $list
+}
+
+function Stop-ConsoleProcesses {
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($task -and $task.State -eq 'Running') {
+        Stop-ScheduledTask -InputObject $task -ErrorAction SilentlyContinue
+    }
+    $rootNorm = $Root.ToLowerInvariant()
+    $procs = Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue
+    $stopped = 0
+    foreach ($p in $procs) {
+        $cmd = [string]$p.CommandLine
+        if (-not $cmd) { continue }
+        $cmdLower = $cmd.ToLowerInvariant()
+        if ($cmdLower -match '-m\s+paper_radar\b' -and $cmdLower -match '\bui\b') {
+            $exeLower = ([string]$p.ExecutablePath).ToLowerInvariant()
+            if ($exeLower.StartsWith($rootNorm) -or $cmdLower.Contains($rootNorm)) {
+                Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+                $stopped++
+            }
+        }
+    }
+    return $stopped
+}
+
 if ($Uninstall) {
     $Task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if ($Task) {
-        Stop-ScheduledTask -InputObject $Task
+        if ($Stop) {
+            Stop-ScheduledTask -InputObject $Task -ErrorAction SilentlyContinue
+        }
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+        Write-Host "Removed scheduled task: $TaskName"
+    } else {
+        Write-Host "Scheduled task not found: $TaskName"
     }
     return
 }
 
-$Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$Python = Join-Path $Root '.venv\Scripts\python.exe'
-if (-not (Test-Path -LiteralPath $Python)) {
-    throw 'Create .venv and install requirements-local.txt first.'
+if ($Stop) {
+    $count = Stop-ConsoleProcesses
+    Write-Host "Stopped $count Paper Radar console process(es)."
+    return
 }
 
 if ($Install) {
+    $Python = Resolve-PythonExe
+    $PythonW = Get-PythonW -Exe $Python
+    $CfgFile = Resolve-ConfigFile
     $User = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
     $Existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if ($Existing -and $Existing.State -eq 'Running') {
-        Stop-ScheduledTask -InputObject $Existing
+        Stop-ScheduledTask -InputObject $Existing -ErrorAction SilentlyContinue
     }
-    $Action = New-ScheduledTaskAction -Execute (Join-Path $Root '.venv\Scripts\pythonw.exe') `
-        -Argument '-m paper_radar ui' -WorkingDirectory $Root
+    $ArgString = Get-LaunchArguments -CfgFile $CfgFile -TargetPort $Port
+    $Action = New-ScheduledTaskAction -Execute $PythonW -Argument $ArgString -WorkingDirectory $Root
     $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
     $Principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive -RunLevel Limited
     $Options = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
         -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger `
         -Principal $Principal -Settings $Options -Force | Out-Null
-    Start-ScheduledTask -TaskName $TaskName
-} else {
-    Push-Location $Root
-    try {
-        & $Python -m paper_radar ui
-        exit $LASTEXITCODE
-    } finally {
-        Pop-Location
+    Write-Host "Registered scheduled task '$TaskName' for config: $CfgFile"
+    if (-not (Test-PaperRadarHealth -TargetPort $Port)) {
+        Start-ScheduledTask -TaskName $TaskName
     }
+    return
+}
+
+if ($Start) {
+    $url = "http://127.0.0.1:$Port"
+    if (Test-PaperRadarHealth -TargetPort $Port) {
+        Write-Host "Paper Radar console is already running at $url"
+        if (-not $NoBrowser) {
+            Start-Process $url
+        }
+        return
+    }
+    $Python = Resolve-PythonExe -AllowInstall
+    $CfgFile = Resolve-ConfigFile
+    $ArgString = Get-LaunchArguments -CfgFile $CfgFile -TargetPort $Port
+    if ($Foreground) {
+        Write-Host "Starting Paper Radar console at $url (config: $CfgFile)"
+        Push-Location $Root
+        try {
+            & $Python -m paper_radar -c $CfgFile ui --port $Port
+            exit $LASTEXITCODE
+        } finally {
+            Pop-Location
+        }
+    }
+    $PythonW = Get-PythonW -Exe $Python
+    $logFile = Join-Path (Split-Path -Parent $CfgFile) '.cache\windows\console.log'
+    Write-Host "Starting Paper Radar console in background ($url)..."
+    $proc = Start-Process -FilePath $PythonW -ArgumentList $ArgString -WorkingDirectory $Root -PassThru
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-PaperRadarHealth -TargetPort $Port) {
+            Write-Host "Paper Radar console is ready: $url"
+            if (-not $NoBrowser) {
+                Start-Process $url
+            }
+            return
+        }
+        if ($proc.HasExited) {
+            break
+        }
+        Start-Sleep -Milliseconds 400
+    }
+    Write-Host "Failed to detect Paper Radar console at $url." -ForegroundColor Red
+    if (Test-Path -LiteralPath $logFile -PathType Leaf) {
+        Write-Host "Recent log ($logFile):" -ForegroundColor Yellow
+        Get-Content -LiteralPath $logFile -Tail 25 -Encoding UTF8 | ForEach-Object { Write-Host $_ }
+    }
+    exit 1
+}
+
+# Default: foreground mode (backwards compatible)
+$Python = Resolve-PythonExe
+$CfgFile = Resolve-ConfigFile
+Push-Location $Root
+try {
+    & $Python -m paper_radar -c $CfgFile ui --port $Port
+    exit $LASTEXITCODE
+} finally {
+    Pop-Location
 }

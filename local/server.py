@@ -33,9 +33,10 @@ from paper_radar.source_checks import probe
 from paper_radar.sources.citations import refresh, watch_entries
 from paper_radar.state import atomic_write, file_lock, format_state, is_deleted_paper, read_state
 from paper_radar.store import DEFAULT_STATE_DB, INBOX_STATES, Store, now
+from paper_radar.util import no_window_kwargs
 from paper_radar.validate import ConfigError, validate_domain_schedule
 
-from . import bib_export, zotero_sync
+from . import autostart, bib_export, zotero_sync
 from .adhoc_store import AdhocStore
 from .config_edit import ConfigEditor
 from .download_providers import provider_statuses
@@ -457,6 +458,30 @@ class Console:
             opts = self.options()
         return {**{key: opts.get(key, values[0]) for key, values in PREFERENCE_VALUES.items()},
                 "actor_name": opts.get("actor_name") or ""}
+
+    def autostart_status(self):
+        data = autostart.status(self.config_path, repo_root=WEB.parents[1])
+        data["prompted"] = bool(self.options().get("autostart_prompted"))
+        return data
+
+    def set_autostart(self, enabled):
+        if not isinstance(enabled, bool):
+            raise ConfigError("enabled 须为布尔值")
+        try:
+            data = (
+                autostart.enable(self.config_path, repo_root=WEB.parents[1])
+                if enabled
+                else autostart.disable(self.config_path, repo_root=WEB.parents[1])
+            )
+        except RuntimeError as exc:
+            raise ApiError(500 if sys.platform == "win32" else 501, str(exc)) from exc
+        self.option("autostart_prompted", True)
+        data["prompted"] = True
+        return data
+
+    def dismiss_autostart_prompt(self):
+        self.option("autostart_prompted", True)
+        return self.autostart_status()
 
     def fetcher(self, store):
         cfg = self.config()
@@ -1046,7 +1071,7 @@ class Console:
                 paths.append(env["PYTHONPATH"])
             env.update(PYTHONPATH=os.pathsep.join(paths), PYTHONUNBUFFERED="1")
             with subprocess.Popen(args, cwd=workspace.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  text=True, env=env) as process:
+                                  text=True, env=env, **no_window_kwargs()) as process:
                 for line in process.stdout:
                     log(line)
                 if process.wait():
@@ -1300,6 +1325,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/workspaces": app.workspace_list, "/api/github/accounts": app.github_accounts,
             "/api/search/adhoc": lambda: {"searches": app.adhoc.list()},
             "/api/interests/profile": app.interests_profile, "/api/preferences": app.preferences,
+            "/api/autostart": app.autostart_status,
             "/api/downloads/stats": app.download_stats,
             "/api/downloads/providers": lambda: {"providers": provider_statuses(app.config())},
             "/api/maintenance/stats": app.maintenance_stats,
@@ -1381,6 +1407,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/secrets/test-feishu": lambda: app.test_feishu(body),
             "/api/secrets/sync-github": lambda: app.sync_secrets_github(body),
             "/api/schedule": lambda: app.set_schedule(body.get("enabled")),
+            "/api/autostart": lambda: app.set_autostart(body.get("enabled")),
+            "/api/autostart/dismiss": app.dismiss_autostart_prompt,
             "/api/sync-mode": lambda: app.set_sync_mode(body.get("auto_pull")),
             "/api/schedule/tick": app.schedule_tick,
             "/api/workspaces": lambda: app.add_workspace(body),

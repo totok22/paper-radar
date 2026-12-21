@@ -10,6 +10,7 @@ from urllib.parse import quote
 from ruamel.yaml import YAML
 
 from paper_radar.git_state import GitError, WORKFLOW
+from paper_radar.util import no_window_kwargs
 
 
 def _stored_auth_env(git) -> dict:
@@ -27,7 +28,7 @@ def list_gh_accounts(git) -> dict:
         result = subprocess.run(
             ["gh", "auth", "status", "--hostname", "github.com"],
             cwd=git.root, env=_stored_auth_env(git), capture_output=True,
-            encoding="utf-8", errors="replace", timeout=8,
+            encoding="utf-8", errors="replace", timeout=8, **no_window_kwargs(),
         )
     except FileNotFoundError:
         return {**status, "installed": False, "error": "请先安装 GitHub CLI（gh）"}
@@ -75,7 +76,7 @@ def gh_token_for_user(git, user: str) -> str:
         result = subprocess.run(
             ["gh", "auth", "token", "--hostname", "github.com", "--user", user],
             cwd=git.root, env=_stored_auth_env(git), capture_output=True,
-            encoding="utf-8", errors="replace", timeout=8,
+            encoding="utf-8", errors="replace", timeout=8, **no_window_kwargs(),
         )
     except FileNotFoundError as exc:
         raise GitError("请先安装 GitHub CLI（gh）并运行 gh auth login") from exc
@@ -117,7 +118,7 @@ class GitHubCI:
         try:
             result = subprocess.run(args, cwd=self.git.root, env=env, encoding="utf-8", errors="replace",
                                     input=json.dumps(body) if body is not None else None,
-                                    capture_output=True, timeout=25)
+                                    capture_output=True, timeout=25, **no_window_kwargs())
         except FileNotFoundError as exc:
             raise GitError("请安装 GitHub CLI 并运行 gh auth login") from exc
         if result.returncode:
@@ -178,6 +179,7 @@ class GitHubCI:
                     errors="replace",
                     capture_output=True,
                     timeout=25,
+                    **no_window_kwargs(),
                 )
             except FileNotFoundError as exc:
                 raise GitError("请先安装 GitHub CLI（gh）并运行 gh auth login") from exc

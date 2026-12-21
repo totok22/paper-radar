@@ -245,6 +245,9 @@ export const api = {
   deleteWorkspace: (id) => deleteJson(`/api/workspaces/${encodeURIComponent(id)}`),
   getPreferences: () => requestJson('/api/preferences'),
   putPreferences: (prefs) => sendJson('/api/preferences', 'PUT', prefs),
+  getAutostart: () => requestJson('/api/autostart'),
+  postAutostart: (enabled) => sendJson('/api/autostart', 'POST', { enabled: Boolean(enabled) }),
+  dismissAutostartPrompt: () => sendJson('/api/autostart/dismiss', 'POST', {}),
 };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';

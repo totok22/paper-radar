@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from paper_radar.config import ZOTERO_ENV_FIELDS, parse_dotenv
 from paper_radar.push import feishu as feishu_push
+from paper_radar.util import no_window_kwargs
 
 SECRET_SPECS = [
     # Feishu custom bot
@@ -265,6 +266,7 @@ def environment_readiness(root: Path, secrets: SecretsStore, git_state, *, check
                 encoding="utf-8",
                 errors="replace",
                 timeout=8,
+                **no_window_kwargs(),
             )
             gh_authed = proc.returncode == 0
         except (OSError, subprocess.SubprocessError):

@@ -34,18 +34,34 @@ python3 -m local.installer
 # 卸载：.venv/bin/python -m local.launchd.install --uninstall
 ```
 
-### Windows (PowerShell)
+### Windows
+
+**一键启动（推荐）**：直接双击仓库根目录下的 `Start-Paper-Radar.bat`。
+
+- 首次运行且尚未创建 `.venv` 时，会自动调用本机 Python 3.12+ 创建虚拟环境并安装依赖。
+- 启动前会检查 `http://127.0.0.1:8765` 是否已有控制台在运行：若已运行（例如已开启登录自启），直接打开浏览器而不会重复多开。
+- 默认后台静默启动（无命令行黑框），就绪后自动打开浏览器；若启动失败，会输出 `.cache\windows\console.log` 末尾日志并暂停窗口便于排查。
+- 如使用独立数据工作空间，可在 PowerShell 中传入配置路径，例如：`.\local\windows\console.ps1 -Start -ConfigPath ..\paper-radar-data\config.yaml`。
+
+**命令行启动与停止**：
 
 ```powershell
 py -3.12 -m local.installer
 .\.venv\Scripts\python.exe -m paper_radar ui
+# 停止后台控制台
+powershell -ExecutionPolicy Bypass -File .\local\windows\console.ps1 -Stop
 ```
 
-配置登录后自动启动（Windows 任务计划）：请先关闭手动开启的控制台窗口，再运行：
+**登录后自动启动**：首次打开本机控制台时，页面会提示是否开启 Windows 登录自启（默认勾选）；也可随时在 **系统设置 → 存储与偏好 → 登录后自动启动控制台** 中开启、更新工作空间路径或关闭。控制台会使用当前 Python 环境和当前工作空间配置，不会弹出命令行窗口，日志写入 `.cache\windows\console.log`。
+
+如需通过命令行管理计划任务：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\local\windows\console.ps1 -Install
-# 卸载：powershell -ExecutionPolicy Bypass -File .\local\windows\console.ps1 -Uninstall
+# 独立数据工作空间：
+powershell -ExecutionPolicy Bypass -File .\local\windows\console.ps1 -Install -ConfigPath ..\paper-radar-data\config.yaml
+# 卸载（加 -Stop 可同时停止当前运行进程）：
+powershell -ExecutionPolicy Bypass -File .\local\windows\console.ps1 -Uninstall
 ```
 
 ### Ubuntu / Linux

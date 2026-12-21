@@ -12,6 +12,7 @@ from .store import read_legacy
 from .state import (
     PAPER_DELETIONS, PAPER_HISTORY, STATE_FILES, atomic_write, file_lock, format_state, merge_state, parse_state,
 )
+from .util import no_window_kwargs
 
 HISTORY = tuple(f"data/{name}" for name in STATE_FILES)
 LOCAL_SETTINGS = ("config.yaml", ".github/workflows/daily.yml", "data/zotero_manifest.json")
@@ -85,7 +86,8 @@ class GitState:
                 address = self.proxy["address"]
                 prefix += ["-c", "http.proxy=" + address, "-c", "http.https://github.com/.proxy=" + address]
         proc = subprocess.run([*prefix, *args], cwd=self.root, input=input, env=env, errors="replace",
-                              text=True, encoding="utf-8", capture_output=True, timeout=timeout)
+                              text=True, encoding="utf-8", capture_output=True, timeout=timeout,
+                              **no_window_kwargs())
         if check and proc.returncode:
             raise GitError(proc.stderr.strip() or proc.stdout.strip() or f"git {args[0]} 失败")
         return proc
@@ -167,7 +169,7 @@ class GitState:
                 snapshot = Path(temp) / "state.sqlite"
                 with snapshot.open("wb") as stream:
                     subprocess.run(["git", "cat-file", "blob", blob], cwd=self.root, stdout=stream,
-                                   check=True, timeout=60)
+                                   check=True, timeout=60, **no_window_kwargs())
                 legacy = read_legacy(snapshot)
         deletions = {}
         for name in HISTORY:

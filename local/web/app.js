@@ -70,6 +70,9 @@ const state = {
     feedback_scope: 'shared',
     default_notify: 'auto',
   },
+  autostart: null,
+  autostartBusy: false,
+  autostartPromptShown: false,
   sidebarCollapsed: readStorage('pr_sidebar_collapsed', ['0', '1'], '0') === '1',
   theme: initialThemeState.pref,
 
@@ -1002,6 +1005,7 @@ async function switchWorkspace(id) {
       loadOverview(true),
       loadWorkspaces(true),
       loadPreferences(true),
+      loadAutostart(true),
       loadJobs(true, true),
       loadConfig(true, true),
     ]);
@@ -1015,6 +1019,108 @@ async function switchWorkspace(id) {
   } finally {
     if (workspaceSelect) workspaceSelect.disabled = false;
   }
+}
+
+async function loadAutostart(force = false) {
+  if (state.loading.autostart && !force) return;
+  state.loading.autostart = true;
+  try {
+    const data = await api.getAutostart();
+    state.autostart = data && typeof data === 'object' ? data : null;
+    state.errors.autostart = null;
+    if (!force) maybePromptAutostart();
+  } catch (err) {
+    state.errors.autostart = err.message;
+  } finally {
+    state.loading.autostart = false;
+    rerender(true);
+  }
+}
+
+async function setAutostart(enabled) {
+  if (state.autostartBusy) return null;
+  state.autostartBusy = true;
+  rerender();
+  try {
+    const data = await api.postAutostart(Boolean(enabled));
+    state.autostart = data && typeof data === 'object' ? data : state.autostart;
+    state.errors.autostart = null;
+    state.autostartPromptShown = true;
+    toast(enabled ? '已开启登录后自动启动控制台' : '已关闭登录后自动启动控制台', 'ok');
+    return data;
+  } catch (err) {
+    state.errors.autostart = err.message;
+    toast(`${enabled ? '开启' : '关闭'}开机自启失败：${err.message}`, 'err');
+    return null;
+  } finally {
+    state.autostartBusy = false;
+    rerender(true);
+  }
+}
+
+async function dismissAutostartPrompt() {
+  state.autostartPromptShown = true;
+  try {
+    const data = await api.dismissAutostartPrompt();
+    if (data && typeof data === 'object') state.autostart = data;
+  } catch {
+    // Keep dismissed for current session even if persistence fails.
+  }
+}
+
+function maybePromptAutostart() {
+  const info = state.autostart;
+  if (!info || !info.supported || info.enabled || info.prompted || info.error) return;
+  if (state.autostartPromptShown || modalBackdrop.open) return;
+  state.autostartPromptShown = true;
+
+  let shouldEnable = true;
+  const checkbox = el('input', {
+    id: 'autostart-prompt-checkbox',
+    type: 'checkbox',
+    checked: true,
+    onchange: (e) => { shouldEnable = Boolean(e.target.checked); },
+  });
+  const body = el('div', { class: 'panel-stack' },
+    el('p', { style: { margin: '0', lineHeight: '1.6' } },
+      '是否要在登录 Windows 时，在后台自动启动 Paper Radar 本机控制台？'),
+    el('label', {
+      for: 'autostart-prompt-checkbox',
+      style: { display: 'flex', alignItems: 'flex-start', gap: '8px', cursor: 'pointer', padding: '10px 12px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)', background: 'var(--surface-2)' },
+    },
+      checkbox,
+      el('span', { style: { lineHeight: '1.5' } },
+        el('strong', null, '登录 Windows 时自动启动控制台'),
+        el('span', { class: 'field-hint', style: { display: 'block', marginTop: '2px' } },
+          '使用当前 Python 环境和当前工作空间，不会弹出命令行窗口；之后可随时在「系统设置 → 存储与偏好」修改。'),
+      ),
+    ),
+    info.config_path
+      ? el('p', { class: 'meta-muted mono', style: { margin: '0', fontSize: '12px', wordBreak: 'break-all' } }, `工作空间配置：${info.config_path}`)
+      : null,
+  );
+  const confirmBtn = el('button', {
+    type: 'button',
+    class: 'btn btn-primary btn-sm',
+    onclick: async () => {
+      confirmBtn.disabled = true;
+      if (shouldEnable) {
+        await setAutostart(true);
+      } else {
+        await dismissAutostartPrompt();
+      }
+      closeModal();
+    },
+  }, '确认');
+  const laterBtn = el('button', {
+    type: 'button',
+    class: 'btn btn-secondary btn-sm',
+    onclick: async () => {
+      await dismissAutostartPrompt();
+      closeModal();
+    },
+  }, '暂不设置');
+  openModal('开机自动启动设置', body, [confirmBtn, laterBtn], { cancelLabel: '稍后再说' });
 }
 
 async function loadPreferences(force = false) {
@@ -2032,6 +2138,7 @@ function navigate(tab, updateHash = true) {
       loadChangelog();
     }
     loadPreferences();
+    loadAutostart();
   }
 }
 
@@ -2058,6 +2165,9 @@ const actions = {
   openWorkspaceModal,
   loadPreferences,
   updatePreferences,
+  loadAutostart,
+  setAutostart,
+  dismissAutostartPrompt,
   loadPapers,
   loadJobs,
   loadZotero,
@@ -2309,6 +2419,7 @@ function init() {
   loadOverview();
   loadWorkspaces();
   loadPreferences();
+  loadAutostart();
   loadJobs(false, true);
   loadConfig(false, true);
   loadWatchlist(false, true);

@@ -3682,6 +3682,92 @@ function renderSecretsEditor(ctx) {
 
 // ---------- Settings Subtab 2: 存储、偏好与维护 ----------
 
+function renderAutostartPanel(ctx) {
+  const { state, actions } = ctx;
+  const info = state.autostart;
+  const loading = Boolean(state.loading.autostart);
+  const busy = Boolean(state.autostartBusy);
+  const err = state.errors.autostart;
+
+  let badge = null;
+  if (info) {
+    if (!info.supported) badge = el('span', { class: 'badge' }, '需命令行配置');
+    else if (info.error) badge = el('span', { class: 'badge badge-err' }, '读取失败');
+    else if (info.enabled && info.matches_current) badge = el('span', { class: 'badge badge-ok' }, '已启用');
+    else if (info.enabled) badge = el('span', { class: 'badge badge-warn' }, '需更新路径');
+    else badge = el('span', { class: 'badge' }, '未启用');
+  }
+
+  let body;
+  if (!info && err) {
+    body = el('div', { class: 'banner banner-err' },
+      el('span', null, `读取开机自启状态失败：${err}`),
+      el('button', { type: 'button', class: 'btn btn-secondary btn-sm', onclick: () => actions.loadAutostart(true) }, '重试'),
+    );
+  } else if (!info) {
+    body = el('p', { class: 'meta-muted' }, '正在检查系统登录自启状态…');
+  } else if (!info.supported) {
+    body = el('p', { class: 'meta-muted', style: { margin: '0' } },
+      info.message || '当前仅在控制台内支持 Windows 登录自启；macOS 和 Linux 请参考使用手册运行安装命令。');
+  } else {
+    const details = [];
+    if (info.configured_config_path) details.push(['当前自启配置', info.configured_config_path]);
+    if (info.executable) details.push(['启动程序', info.executable]);
+    if (info.log_path) details.push(['后台日志', info.log_path]);
+
+    body = el('div', { class: 'panel-stack' },
+      info.error
+        ? el('div', { class: 'banner banner-err' }, el('span', null, info.error))
+        : el('p', { class: info.enabled && !info.matches_current ? 'meta-muted' : 'panel-desc', style: { margin: '0' } }, info.message),
+      details.length
+        ? el('div', { style: { display: 'grid', gap: '4px', fontSize: '12px' } },
+            details.map(([label, value]) => el('div', { class: 'meta-muted' },
+              el('span', { style: { fontWeight: '550', marginRight: '6px' } }, `${label}：`),
+              el('span', { class: 'mono', style: { wordBreak: 'break-all' } }, value),
+            )),
+          )
+        : null,
+      el('div', { class: 'view-actions', style: { flexWrap: 'wrap' } },
+        (!info.enabled || !info.matches_current)
+          ? el('button', {
+              id: 'btn-autostart-enable',
+              type: 'button',
+              class: 'btn btn-primary btn-sm',
+              disabled: busy,
+              onclick: () => actions.setAutostart(true),
+            }, busy ? '处理中…' : (info.enabled ? '更新到当前工作区' : '开启开机自启'))
+          : null,
+        info.enabled
+          ? el('button', {
+              id: 'btn-autostart-disable',
+              type: 'button',
+              class: 'btn btn-secondary btn-sm',
+              disabled: busy,
+              onclick: () => actions.setAutostart(false),
+            }, busy ? '处理中…' : '关闭开机自启')
+          : null,
+        el('button', {
+          type: 'button',
+          class: 'btn btn-secondary btn-sm',
+          disabled: loading || busy,
+          onclick: () => actions.loadAutostart(true),
+        }, loading ? '刷新中…' : '刷新状态'),
+      ),
+    );
+  }
+
+  return el('section', { class: 'panel', id: 'autostart-panel', style: { marginTop: '14px' } },
+    el('div', { class: 'panel-head', style: { marginBottom: '10px' } },
+      el('div', null,
+        titleWithIcon('monitor', '登录后自动启动控制台'),
+        el('p', { class: 'panel-desc' }, '登录 Windows 后静默在后台启动本机控制台（无黑框窗口），随时可直接打开浏览器访问 http://127.0.0.1:8765。'),
+      ),
+      badge,
+    ),
+    body,
+  );
+}
+
 function renderStorageAndPreferencesTab(ctx) {
   const { state, actions } = ctx;
   ensurePreferences(ctx);
@@ -4002,7 +4088,7 @@ function renderStorageAndPreferencesTab(ctx) {
         ),
   );
 
-  return el('div', null, downloadDirPanel, exclusionPanel, prefsPanel, maintenancePanel);
+  return el('div', null, downloadDirPanel, exclusionPanel, prefsPanel, renderAutostartPanel(ctx), maintenancePanel);
 }
 
 // ---------- Settings Subtab 3: GitHub 连接与多账号 ----------

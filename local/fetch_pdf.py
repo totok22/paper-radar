@@ -18,6 +18,7 @@ from paper_radar.models import Paper, norm_title
 from paper_radar.pdf import resolve_pdfs
 from paper_radar.sources.citations import _arxiv_meta, _openalex, paper_entry
 from paper_radar.sources.openalex import _to_paper
+from paper_radar.util import no_window_kwargs
 from paper_radar.state import atomic_write, file_lock, format_state, is_deleted_paper, read_state
 from paper_radar.store import now
 
@@ -177,7 +178,8 @@ def _institutional(paper, work, options):
 
     def invoke(extra=()):
         manifest.unlink(missing_ok=True)
-        process = subprocess.run([*command, *extra], capture_output=True, timeout=timeout, check=False)
+        process = subprocess.run([*command, *extra], capture_output=True, timeout=timeout, check=False,
+                                 **no_window_kwargs())
         return process, read_state(manifest).get("results") or []
 
     try:

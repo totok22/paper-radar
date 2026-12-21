@@ -9,6 +9,10 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from paper_radar.util import no_window_kwargs
+
+from .autostart import setup_windowless_logging
+
 HANDOFF = "PAPER_RADAR_CONSOLE_HANDOFF"
 KEEP_PORT = "PAPER_RADAR_CONSOLE_KEEP_PORT"
 
@@ -18,6 +22,8 @@ def _terminate(signum, _frame):
 
 
 def launch(config_path, port, *, verbose=False):
+    windowless = sys.stdout is None or sys.stderr is None
+    setup_windowless_logging(config_path)
     handoff = os.environ.pop(HANDOFF, None)
     if handoff:
         from .server import serve
@@ -33,6 +39,7 @@ def launch(config_path, port, *, verbose=False):
     # Keep the launcher PID for the terminal or login service. Only a completed
     # restart handoff starts another worker, so crashes do not create a loop.
     previous_handler = signal.signal(signal.SIGTERM, _terminate)
+    popen_kwargs = no_window_kwargs() if windowless else {}
     try:
         with TemporaryDirectory(prefix="paper-radar-console-") as temp:
             path = Path(temp) / "restart.json"
@@ -41,7 +48,7 @@ def launch(config_path, port, *, verbose=False):
                 args = [*command, "-c", str(config_path), "ui"]
                 if port is not None:
                     args += ["--port", str(port)]
-                with subprocess.Popen(args, env=env) as worker:
+                with subprocess.Popen(args, env=env, **popen_kwargs) as worker:
                     try:
                         status = worker.wait()
                     except KeyboardInterrupt:

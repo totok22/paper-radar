@@ -103,6 +103,9 @@ def main(argv=None):
     w.add_argument("--dry-run", action="store_true", help="只写报告，不推送飞书")
     w.add_argument("--days", type=int, default=None, help="覆盖 weekly.days")
     args = ap.parse_args(argv)
+    if args.cmd == "ui":
+        from local.autostart import setup_windowless_logging
+        setup_windowless_logging(args.config)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("urllib3").setLevel(logging.WARNING)

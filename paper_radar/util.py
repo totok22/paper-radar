@@ -2,7 +2,18 @@
 from __future__ import annotations
 
 from datetime import datetime
+import subprocess
+import sys
 from zoneinfo import ZoneInfo
+
+
+def no_window_kwargs() -> dict:
+    """Suppress transient console windows when spawning helpers on Windows."""
+    if sys.platform == "win32":
+        flag = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flag:
+            return {"creationflags": flag}
+    return {}
 
 
 def shanghai_today() -> str:

@@ -74,37 +74,27 @@ def test_status_enable_disable_windows_mocked(tmp_path, monkeypatch):
     cfg.write_text("topics: []\n", encoding="utf-8")
     exe = tmp_path / "pythonw.exe"
     exe.write_bytes(b"")
-    state = {"exists": False}
-
-    def fake_run(cmd, env=None, **kwargs):
-        assert cmd[0] == "powershell.exe"
-        script = cmd[-1]
-        if "Register-ScheduledTask" in script:
-            state.update(
-                exists=True,
-                state="Ready",
-                execute=env["PR_EXECUTE"],
-                arguments=env["PR_ARGUMENTS"],
-                working_dir=env["PR_WORKDIR"],
-            )
-            return subprocess.CompletedProcess(cmd, 0, stdout='{"ok":true}\n', stderr="")
-        if "Unregister-ScheduledTask" in script:
-            state.clear()
-            state["exists"] = False
-            return subprocess.CompletedProcess(cmd, 0, stdout='{"ok":true}\n', stderr="")
-        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(state) + "\n", stderr="")
+    script = tmp_path / "local" / "windows" / "run_console.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("# stub\n", encoding="utf-8")
+    registry: dict[str, str] = {}
 
     monkeypatch.setattr(autostart, "_is_windows", lambda: True)
-    monkeypatch.setattr(autostart.subprocess, "run", fake_run)
+    monkeypatch.setattr(autostart, "_read_run_value", lambda name: registry.get(name))
+    monkeypatch.setattr(autostart, "_write_run_value", lambda name, val: registry.__setitem__(name, val))
+    monkeypatch.setattr(autostart, "_delete_run_value", lambda name: registry.pop(name, None))
+    monkeypatch.setattr(autostart, "_remove_legacy_task", lambda name: None)
 
     s0 = autostart.status(cfg, repo_root=tmp_path, executable=exe)
     assert s0["supported"] is True
+    assert s0["method"] == "registry_run"
     assert s0["enabled"] is False
 
     s1 = autostart.enable(cfg, repo_root=tmp_path, executable=exe)
     assert s1["enabled"] is True
     assert s1["matches_current"] is True
     assert Path(s1["configured_config_path"]).resolve() == cfg.resolve()
+    assert str(script) in registry[autostart.TASK_NAME]
 
     other_cfg = _write_minimal_config(tmp_path)
     s_other = autostart.status(other_cfg, repo_root=tmp_path, executable=exe)

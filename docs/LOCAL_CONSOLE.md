@@ -52,9 +52,9 @@ py -3.12 -m local.installer
 powershell -ExecutionPolicy Bypass -File .\local\windows\console.ps1 -Stop
 ```
 
-**登录后自动启动**：首次打开本机控制台时，页面会提示是否开启 Windows 登录自启（默认勾选）；也可随时在 **系统设置 → 存储与偏好 → 登录后自动启动控制台** 中开启、更新工作空间路径或关闭。控制台会使用当前 Python 环境和当前工作空间配置，不会弹出命令行窗口，日志写入 `.cache\windows\console.log`。
+**登录后自动启动**：首次打开本机控制台时，页面会提示是否开启 Windows 登录自启（默认勾选）；也可随时在 **系统设置 → 存储与偏好 → 登录后自动启动控制台** 中开启、更新工作空间路径或关闭。自启写入当前用户启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，**无需管理员权限**，可在任务管理器「启动应用」中查看），使用当前 Python 环境和当前工作空间配置，不会弹出命令行窗口，日志写入 `.cache\windows\console.log`。
 
-如需通过命令行管理计划任务：
+如需通过命令行管理登录自启：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\local\windows\console.ps1 -Install

@@ -40,6 +40,7 @@ def launch(config_path, port, *, verbose=False):
     # restart handoff starts another worker, so crashes do not create a loop.
     previous_handler = signal.signal(signal.SIGTERM, _terminate)
     popen_kwargs = no_window_kwargs() if windowless else {}
+    repo_root = Path(__file__).resolve().parents[1]
     try:
         with TemporaryDirectory(prefix="paper-radar-console-") as temp:
             path = Path(temp) / "restart.json"
@@ -48,7 +49,7 @@ def launch(config_path, port, *, verbose=False):
                 args = [*command, "-c", str(config_path), "ui"]
                 if port is not None:
                     args += ["--port", str(port)]
-                with subprocess.Popen(args, env=env, **popen_kwargs) as worker:
+                with subprocess.Popen(args, cwd=str(repo_root), env=env, **popen_kwargs) as worker:
                     try:
                         status = worker.wait()
                     except KeyboardInterrupt:

@@ -451,6 +451,7 @@ embedding:
   negative_weight: 0.5
 
 ranking:
+  exclude_preprints: false
   top_k: 40
   top_n: 12
   per_topic_max: 3

@@ -1853,6 +1853,8 @@ function renderSourcesAndRankingEditor(draft, markDirty, ctx) {
           el('p', { class: 'panel-desc' }, '控制进入 LLM 精审的候选规模、最终推送篇数与多样性平衡。'),
         ),
       ),
+      journalOption('排除预印本', '每日推荐仅保留已发表、在线优先或有录用记录的论文。核验可能增加用时。',
+        ranking.exclude_preprints === true, value => { ranking.exclude_preprints = value; }),
       el('div', { class: 'grid-3' },
         el('div', { class: 'field' },
           el('label', { class: 'field-label', for: 'rk-topk' }, '预筛上限 (top_k)'),

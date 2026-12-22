@@ -26,7 +26,7 @@ from .rank.llm import LLMReviewer, fill_heuristic_text
 from .rank.score import final_scores, lock_control_topics, mmr_select, prefilter
 from .s2 import get_client
 from .sources import REGISTRY
-from .sources.citations import refresh
+from .sources.citations import classify_publication_status, refresh, verify_papers_status
 from .sources.crossref import restore_abstracts
 from .store import Store
 from .util import shanghai_today
@@ -41,6 +41,20 @@ class Lookback:
     days: int
     omitted_days: int = 0
     partial_override: bool = False
+
+
+def _exclude_preprints(cfg, papers, vecs):
+    try:
+        verify_papers_status(cfg, papers, max_lookups=len(papers))
+    except Exception as exc:
+        log.warning("Publication verification failed, using available metadata: %s", exc)
+    indices = []
+    for i, paper in enumerate(papers):
+        status = paper.signals.get("pub_status") or classify_publication_status(paper)["status"]
+        if status in {"published", "early_access", "accepted"}:
+            indices.append(i)
+    log.info("Publication filter kept %d/%d papers", len(indices), len(papers))
+    return [papers[i] for i in indices], vecs[indices] if vecs is not None and indices else None
 
 
 def _adaptive_limit(cron: str | None, current: datetime) -> int:
@@ -241,6 +255,8 @@ def _run(cfg: dict, store: Store, dry_run: bool, no_mark: bool, *, mode: str = "
         direction_min_emb=float(rk.get("direction_min_emb", 0.22)), domain=domain,
     )
     n_pre = len(kept)
+    if rk.get("exclude_preprints") and kept:
+        kept, vecs = _exclude_preprints(cfg, kept, vecs)
     embedder_name = getattr(prefilter, "backend", "tfidf")
 
     sig.compute_basic(kept, domain)

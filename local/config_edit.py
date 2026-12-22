@@ -22,7 +22,7 @@ FIELDS = ("lookback_days", "domain", "topics", "schedule", "ranking", "llm", "fe
 SECTION_FIELDS = {
     "schedule": ("cron", "auto_lookback", "lookback_mode", "first_lookback_days",
                  "min_lookback_days", "max_lookback_days", "overlap_days"),
-    "ranking": ("top_k", "min_emb", "min_keep", "direction_keep", "direction_min_emb",
+    "ranking": ("exclude_preprints", "top_k", "min_emb", "min_keep", "direction_keep", "direction_min_emb",
                 "min_relevance", "top_n", "per_direction_min", "direction_mins",
                 "exploration_slots", "mmr_lambda", "per_topic_max"),
     "llm": ("summary_length", "summary_focus", "evaluation_focus"),

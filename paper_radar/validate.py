@@ -45,6 +45,8 @@ def validate_config(cfg: dict) -> list[str]:
             raise ConfigError(f"{label}须为不超过 {WRITING_FOCUS_LIMIT} 字的文本")
 
     rk = cfg.get("ranking") or {}
+    if not isinstance(rk.get("exclude_preprints", False), bool):
+        raise ConfigError("ranking.exclude_preprints 必须是布尔值")
     try:
         top_k = int(aliased_value(rk, "top_k"))
         top_n = int(aliased_value(rk, "top_n"))

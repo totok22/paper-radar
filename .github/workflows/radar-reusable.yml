@@ -68,7 +68,7 @@ jobs:
           cache: pip
           cache-dependency-path: _engine/requirements.txt
       - run: pip install -r _engine/requirements.txt markdown
-      - uses: actions/cache@v5
+      - uses: actions/cache@v6
         with:
           path: .cache/radar_cache.sqlite
           key: radar-cache-v2-${{ runner.os }}-${{ github.run_id }}
